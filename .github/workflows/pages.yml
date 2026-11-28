@@ -113,6 +113,9 @@ jobs:
           path: ${{ runner.temp }}/artifact.tar
           retention-days: 1
           if-no-files-found: error
+          # "Re-run failed jobs" keeps the first attempt's artifact in the same
+          # run, and deploy-pages refuses two artifacts with one name.
+          overwrite: true
 
       # deploy-pages looks the artifact up through the Actions API immediately
       # after the upload step returns. That metadata can lag by a few seconds,
