@@ -55,7 +55,7 @@ jobs:
     timeout-minutes: 10
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}
     steps:
       - name: Check out
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -139,6 +139,21 @@ jobs:
           echo "::error::The github-pages artifact never became visible to the Actions API."
           exit 1
 
+      # The REST listing above is not what deploy-pages reads: it lists the
+      # run's artifacts through the artifact service (Twirp ListArtifacts),
+      # which can lag further. Run 46187137174 saw the artifact over REST and
+      # deploy-pages still found 0 a second later. That lookup fails before
+      # any deployment is created, so trying again after a pause is safe.
       - name: Deploy
         id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+
+      - name: Wait before retrying the deployment
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 30
+
+      - name: Deploy (retry)
+        id: deployment_retry
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
