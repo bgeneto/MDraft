@@ -674,6 +674,14 @@ const COMMON_TEXT: Record<string, Prop> = {
   italic: flag("mdw-italic"),
   truncate: flag("mdw-truncate"),
   maxLines: () => {},
+  // A fixed-width label column in a row: the width holds rather than shrinks.
+  width: (v, out, n) => {
+    length("width")(v, out, n);
+    out.style.push("flex-shrink:0");
+  },
+  minWidth: length("min-width"),
+  maxWidth: length("max-width"),
+  flex: (v, out, n) => FLEX(v, out, n),
 };
 
 const CONTAINER: Record<string, Prop> = {
@@ -700,6 +708,11 @@ const CONTAINER: Record<string, Prop> = {
   minHeight: length("min-height"),
   color: paint(TEXT_COLORS, "color"),
   wrap: flag("mdw-wrap"),
+  /** A square: `<box size="10px"/>` is a legend swatch. */
+  size: (v, out, n) => {
+    length("width")(v, out, n);
+    length("height")(v, out, n);
+  },
 };
 
 /** `align="center"` on a box also centres its text, as the assistants render it. */
@@ -779,7 +792,11 @@ const COMPONENTS: Record<string, Component> = {
     props: {
       name: () => {},
       color: paint(TEXT_COLORS, "color"),
-      size: keyword({ xs: "12px", sm: "14px", md: "18px", lg: "22px", xl: "28px" }, "--mdw-icon"),
+      size: (v, out, n) => {
+        const named = typeof v === "string" ? ICON_SIZES[v] : undefined;
+        if (named) out.style.push(`--mdw-icon:${named}`);
+        else length("--mdw-icon")(v, out, n);
+      },
     },
     empty: true,
     render: (props, _out, ctx) => iconNodes(props.name, ctx),
@@ -833,6 +850,23 @@ function handler(value: Value, _out: Out, name: string): void {
 
 const IGNORED_PROPS = new Set(["key", "id"]);
 
+const ICON_SIZES: Record<string, string> = {
+  xs: "12px",
+  sm: "14px",
+  md: "18px",
+  lg: "22px",
+  xl: "28px",
+  "2xl": "34px",
+  "3xl": "42px",
+};
+
+/**
+ * A component the renderer does not know. Its markup is a reconstruction of
+ * what the assistants emit, so a new component keeps its content as a plain
+ * box rather than discarding the figure; its properties are ignored.
+ */
+const UNKNOWN_COMPONENT: Component = { tag: "div", cls: "mdw-box", props: {} };
+
 function renderComponent(node: Extract<TNode, { k: "el" }>, scope: Scope, ctx: Ctx): VNode[] {
   if (node.tag === "svg") return renderSvgElement(node, scope, ctx);
   if (INLINE_HTML.has(node.tag)) {
@@ -840,27 +874,31 @@ function renderComponent(node: Extract<TNode, { k: "el" }>, scope: Scope, ctx: C
     const children = renderInlineChildren(node.children, scope, ctx);
     return [el(ctx, node.tag, false, [], children)];
   }
-  const spec = COMPONENTS[node.tag];
-  if (!spec) throw new WidgetError(`unknown component <${node.tag}>`, node.line);
+  if (!COMPONENTS[node.tag] && SVG_ELEMENTS.has(node.tag)) {
+    throw new WidgetError(`<${node.tag}> belongs inside <svg>`, node.line);
+  }
+  const spec = COMPONENTS[node.tag] ?? UNKNOWN_COMPONENT;
   const out: Out = { classes: [spec.cls], style: [], attrs: [] };
   const values: Record<string, Value> = Object.create(null) as Record<string, Value>;
   for (const attr of node.attrs) {
     if (IGNORED_PROPS.has(attr.name)) continue;
     const prop = spec.props[attr.name];
-    if (!prop) {
-      if (/^on[A-Z]/.test(attr.name)) {
-        handler(attrValue(attr, scope), out, attr.name);
-        continue;
-      }
-      throw new WidgetError(`<${node.tag}> has no property "${attr.name}"`, node.line);
+    if (!prop && /^on[A-Z]/.test(attr.name)) {
+      handler(attrValue(attr, scope), out, attr.name);
+      continue;
     }
+    // An expression that fails to evaluate is an error in the figure itself.
     const value = attrValue(attr, scope);
     values[attr.name] = value;
+    // A property or value this renderer does not know is presentation only:
+    // the element keeps its default look instead of the figure becoming a
+    // code block. Every property writes its output only once it has
+    // validated the value, so a refused one leaves nothing behind.
+    if (!prop) continue;
     try {
       prop(value, out, attr.name);
     } catch (error) {
-      if (error instanceof WidgetError && error.line === undefined) error.line = node.line;
-      throw error;
+      if (!(error instanceof WidgetError)) throw error;
     }
   }
   let children: VNode[];

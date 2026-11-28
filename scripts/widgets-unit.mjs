@@ -60,7 +60,7 @@ function errorOf(src, lang = "") {
 }
 
 console.log("Fixtures");
-check(fences.length === 8, "sample has eight fences", String(fences.length));
+check(fences.length === 9, "sample has nine fences", String(fences.length));
 
 {
   const r = fixture(1);
@@ -189,9 +189,37 @@ check(fences.length === 8, "sample has eight fences", String(fences.length));
 {
   const r = fixture(6);
   check(
-    r.kind === "error" && r.message.includes("<tabs>") && r.line === 2,
-    "unknown component reports name and line",
+    r.kind === "error" && r.message.includes("missing") && r.line === 2,
+    "a broken expression reports its name and line",
     `${r.message} @${r.line}`,
+  );
+}
+{
+  const r = fixture(9);
+  const styles = r.kind === "ok" ? attrs(r.nodes).filter(([, n]) => n === "style") : [];
+  const css = styles.map(([, , v]) => v).join(";");
+  const names = r.kind === "ok" ? attrs(r.nodes).map(([, n]) => n) : [];
+  check(r.kind === "ok", "fixture 9 renders", r.kind === "ok" ? "" : r.message);
+  check(
+    css.includes("width:10px;height:10px"),
+    "<box size> draws a square swatch",
+    css.slice(0, 200),
+  );
+  check(css.includes("width:60px;flex-shrink:0"), "<text width> holds a label column");
+  check(css.includes("width:37.5%"), "a template-literal width is evaluated");
+  check(css.includes("--mdw-icon:34px"), "icon size 2xl");
+  check(
+    texts(r.kind === "ok" ? r.nodes : []).includes("Unknown component, kept as a box"),
+    "an unknown component keeps its content as a plain box",
+  );
+  check(
+    count(r.kind === "ok" ? r.nodes : [], (n) => n.t === "el" && n.tag === "svg") === 3,
+    "cpu, hard-drive and arrow-down-up icons draw",
+  );
+  check(
+    !names.includes("tooltip") && !names.includes("shimmer") && !css.includes("4xl"),
+    "unknown attributes and values leave no trace",
+    names.join(","),
   );
 }
 check(fixture(7).kind === "none", "Svelte source starting with <script> stays code");
@@ -248,9 +276,6 @@ const hostile = [
   ["external url() paint", '<svg><rect fill="url(https://example.invalid/#x)"/></svg>', /colour/],
   ["javascript in transform", '<svg><g transform="javascript:alert(1)"/></svg>', /bad value/],
   ["markup in attribute", '<svg><rect x="1&quot;&gt;"/></svg>', /bad value/],
-  ["CSS injection in width", '<box width="10px;background:url(x)"/>', /bad value/],
-  ["CSS injection in colour", '<box background="red;position:fixed"/>', /bad value/],
-  ["unknown prop", '<box onclick="x" tooltip="t"/>', /setter|no property/],
   [
     "huge each",
     "<svg>{#each Array.from({length: 10000}) as _}{#each Array.from({length: 10000}) as _}<rect/>{/each}{/each}</svg>",
@@ -271,6 +296,36 @@ for (const [label, src, pattern] of hostile) {
     r.kind === "error" && pattern.test(r.message),
     `${label} is refused`,
     r.kind === "error" ? r.message : r.kind,
+  );
+}
+// Presentation the renderer refuses is dropped, never written: the element
+// keeps its default look and the rest of the figure still renders.
+for (const [label, src, leak] of [
+  ["CSS injection in width", '<box width="10px;background:url(x)"/>', /url\(|background/],
+  ["CSS injection in colour", '<box background="red;position:fixed"/>', /position|red/],
+  ["CSS injection in size", '<box size="1px;position:fixed"/>', /position/],
+  [
+    "CSS injection in text width",
+    '<box><text width="1px;position:fixed">t</text></box>',
+    /position/,
+  ],
+  [
+    "unknown props",
+    '<box onclick="x" tooltip="t" style="position:fixed"/>',
+    /onclick|tooltip|position/,
+  ],
+]) {
+  const r = compileWidget(src, "");
+  const written =
+    r.kind === "ok"
+      ? attrs(r.nodes)
+          .map((a) => a.join("="))
+          .join(" ")
+      : "";
+  check(
+    r.kind === "ok" && !leak.test(written),
+    `${label} is dropped`,
+    r.kind === "ok" ? written : r.message,
   );
 }
 {

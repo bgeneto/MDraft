@@ -178,11 +178,11 @@ add new cases at the end.
 </svg>
 ```
 
-## 6. Unsupported component (falls back with a reason)
+## 6. Broken figure (falls back with a reason)
 
 ```
 <card>
-  <tabs><tab>One</tab></tabs>
+  <box>{missing.name}</box>
 </card>
 ```
 
@@ -202,4 +202,30 @@ add new cases at the end.
 export default function Card({ title }) {
   return <div className="card">{title}</div>;
 }
+```
+
+## 9. Legend swatches, label columns and attributes the renderer does not know
+
+```svelte
+<box border radius="lg" padding=3 gap=3>
+  {#each [{name:"Alpha",n:32,color:"#8495a8"},{name:"Beta",n:12,color:"#19a58b"}] as q}
+    <row align="center">
+      <text weight="medium" size="sm" width="60px">{q.name}</text>
+      <box flex=1>
+        <box background={q.color} height="20px" radius="3px" width={`${q.n/32*100}%`}/>
+      </box>
+      <text size="sm" width="48px" textAlign="end" tooltip="ignored">{q.n} units</text>
+    </row>
+  {/each}
+  <row wrap="wrap">
+    <row gap=1><box size="10px" background="#19a58b" radius="2px"/><caption>Swatch</caption></row>
+  </row>
+  <grid columns={2}>
+    <grid-item><box align="center"><icon name="cpu" size="2xl"/>**Processor**</box></grid-item>
+    <grid-item><box align="center"><icon name="hard-drive" size="lg"/>**Storage**</box></grid-item>
+  </grid>
+  <box align="center"><icon name="arrow-down-up" color="secondary" size="lg" shimmer="yes"/></box>
+  <title size="4xl" color="default">Unknown size keeps the default</title>
+  <tabs><tab>Unknown component, kept as a box</tab></tabs>
+</box>
 ```

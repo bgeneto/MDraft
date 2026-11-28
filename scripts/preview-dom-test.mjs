@@ -317,7 +317,7 @@ try {
     "the worker path strips scripts, event handlers and javascript URLs",
     security.scripts === 0 && security.badAttributes === 0 && security.ran === 0 && security.safe,
   );
-  // Chat-assistant figures (samples/chat-figures.md): five render, one falls
+  // Chat-assistant figures (samples/chat-figures.md): six render, one falls
   // back with its reason, and two genuine code samples stay code.
   const figures = await evaluate(`(async()=>{
     const source=await (await fetch('/samples/chat-figures.md')).text();
@@ -356,11 +356,11 @@ try {
     };
   })()`);
   check(
-    "five chat figures render in the live preview",
-    figures.figures === 5,
+    "six chat figures render in the live preview",
+    figures.figures === 6,
     String(figures.figures),
   );
-  check("the export path renders the same figures", figures.exportFigures === 5);
+  check("the export path renders the same figures", figures.exportFigures === 6);
   check("unsupported and ordinary code stays code", figures.pres === 3, String(figures.pres));
   check(
     "figures keep the block map",
@@ -391,7 +391,7 @@ try {
   check("figure styles are installed", figures.styles);
   check(
     "an unsupported figure keeps its code and states the reason",
-    figures.fallbackPre && /<tabs>.*line 2/.test(figures.note),
+    figures.fallbackPre && /missing.*line 2/.test(figures.note),
     figures.note,
   );
   check(
@@ -406,7 +406,7 @@ try {
   );
   check(
     "the preference off leaves every fence as code",
-    figures.offFigures === 0 && figures.offPres === 8,
+    figures.offFigures === 0 && figures.offPres === 9,
     `${figures.offFigures}/${figures.offPres}`,
   );
 
