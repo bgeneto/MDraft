@@ -363,6 +363,73 @@ console.log("=== rich paste ===");
     JSON.stringify(await lines()),
   );
 
+  // Contextual emphasis and adjacent marks render faithfully in the live preview.
+  await newTab();
+  await paste(
+    "<p><b>Action:</b>Review and <b>north</b><b>star</b></p>",
+    "Action:Review and northstar",
+  );
+  const contextualPreview = JSON.parse(
+    await evaluate(
+      "JSON.stringify({ text: document.querySelector('#preview')?.innerText.trim() ?? '', strong: [...document.querySelectorAll('#preview strong')].map(n => n.textContent.trim()) })",
+    ),
+  );
+  check(
+    contextualPreview.text === "Action:Review and northstar" &&
+      JSON.stringify(contextualPreview.strong) === '["Action:","northstar"]',
+    "contextual punctuation and adjacent emphasis render cleanly in preview",
+    JSON.stringify({ source: await lines(), preview: contextualPreview }),
+  );
+
+  // Explicit text/markdown link transport beats plain label text in the real editor.
+  await newTab();
+  await paste(null, "Label", "[Label](https://example.test/)");
+  check(
+    (await lines()) === "[Label](https://example.test/)",
+    "explicit text/markdown link beats plain label text",
+    JSON.stringify(await lines()),
+  );
+
+  // Rich HTML paste replaces multiple selections and undoes in a single step.
+  await newTab();
+  await type("A A");
+  const multiCursor = await evaluate(
+    `(() => {const node=document.querySelector('.cm-line').firstChild;const range=document.createRange();range.setStart(node,1);range.collapse(true);const box=range.getBoundingClientRect();return {x:box.left,y:box.top+box.height/2};})()`,
+  );
+  for (const type of ["mousePressed", "mouseReleased"])
+    await send("Input.dispatchMouseEvent", {
+      type,
+      ...multiCursor,
+      button: "left",
+      clickCount: 1,
+      modifiers: 2,
+    });
+  await paste("<b>signal</b>", "signal");
+  check(
+    (await lines()) === "A**signal** A**signal**",
+    "rich HTML paste inserts at every selection",
+    JSON.stringify(await lines()),
+  );
+  await key("KeyZ", "z", { ctrlKey: true });
+  check(
+    (await lines()) === "A A",
+    "one undo reverses a multi-selection rich paste",
+    JSON.stringify(await lines()),
+  );
+
+  // Async data-URI image paste in an untitled document keeps the image and notifies.
+  await newTab();
+  await paste(
+    '<p>Shot <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" alt="pixel"></p>',
+    "Shot",
+  );
+  const imagePasteText = await lines();
+  check(
+    imagePasteText.includes("![pixel](data:image/png;base64,"),
+    "data-URI image paste completes asynchronously and inserts the image reference",
+    imagePasteText.slice(0, 80),
+  );
+
   await openSection("Image");
   const select = await evaluate(`(() => {
     const found = [...document.querySelectorAll('.prefs-row')].find((node) =>

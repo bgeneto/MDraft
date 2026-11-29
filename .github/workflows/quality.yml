@@ -74,6 +74,9 @@ jobs:
       - name: Rich paste conversion
         run: npm run paste:convert
 
+      - name: Rich paste semantic matrix
+        run: npm run paste:semantics
+
       - name: Session store
         run: npm run test:sessions
 

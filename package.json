@@ -105,6 +105,7 @@
     "prose:phase:unit": "node scripts/prose-phase-unit.mjs",
     "typewriter": "node scripts/typewriter-test.mjs",
     "paste:convert": "node scripts/paste-convert-test.mjs",
+    "paste:semantics": "node scripts/paste-semantics-test.mjs",
     "paste": "node scripts/rich-paste-test.mjs",
     "asciidoc": "node scripts/asciidoc-test.mjs",
     "asciidoc:export:unit": "node scripts/asciidoc-export-unit.mjs",
