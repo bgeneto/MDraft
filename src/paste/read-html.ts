@@ -278,11 +278,9 @@ function trimFlow(nodes: Inline[]): Inline[] {
 }
 
 /**
- * Split a flow at runs of two or more hard breaks. A CMS writes its visual
- * paragraph breaks as `<br><br>` inside one `<p>` — the UnB news article does
- * exactly that. Keeping both breaks would render as a `\` at the end of every
- * paragraph plus another alone on the blank line, so the run is the boundary
- * between two blocks instead. A single `<br>` stays a hard break.
+ * Split an inline flow at runs of two or more hard breaks, descending through
+ * inline emphasis/formatting wrappers so `<p><strong>One<br><br>Two</strong></p>`
+ * produces two bold paragraphs instead of collapsing into one.
  */
 function splitParagraphs(nodes: Inline[]): Inline[][] {
   const paragraphs: Inline[][] = [];
@@ -305,6 +303,28 @@ function splitParagraphs(nodes: Inline[]): Inline[][] {
     // Whitespace between two `<br>` tags must not stop them being one run; at
     // the start of a line HTML collapses it away anyway.
     if (breaks > 0 && node.kind === "text" && node.value.trim() === "") continue;
+    if (
+      node.kind === "strong" ||
+      node.kind === "em" ||
+      node.kind === "strike" ||
+      node.kind === "sup" ||
+      node.kind === "sub"
+    ) {
+      const parts = splitParagraphs(node.children);
+      if (parts.length > 1) {
+        flushBreaks();
+        for (let index = 0; index < parts.length; index += 1) {
+          if (index > 0) {
+            paragraphs.push(flow);
+            flow = [];
+          }
+          if (parts[index].length > 0) {
+            flow.push(...wrap(node.kind, parts[index]));
+          }
+        }
+        continue;
+      }
+    }
     flushBreaks();
     flow.push(node);
   }
@@ -334,13 +354,15 @@ function wrap(kind: "strong" | "em" | "strike" | "sup" | "sub", nodes: Inline[])
   return hasVisible(body) ? [{ kind, children: body }] : body;
 }
 
-function styleFlags(node: AnyNode): {
+interface StyleFlags {
   strong: boolean;
   em: boolean;
   strike: boolean;
   sup: boolean;
   sub: boolean;
-} {
+}
+
+function styleFlags(node: AnyNode): StyleFlags {
   const style = (attr(node, "style") ?? "").toLowerCase();
   return {
     strong: /font-weight\s*:\s*(?:bold|bolder|[6-9]\d{2})/.test(style),
@@ -349,6 +371,57 @@ function styleFlags(node: AnyNode): {
     sup: /vertical-align\s*:\s*super/.test(style),
     sub: /vertical-align\s*:\s*sub/.test(style),
   };
+}
+
+function hasStyleFlags(flags: StyleFlags): boolean {
+  return flags.strong || flags.em || flags.strike || flags.sup || flags.sub;
+}
+
+function wrapStyleFlags(nodes: Inline[], flags: StyleFlags): Inline[] {
+  let out = nodes;
+  if (flags.sub) out = wrap("sub", out);
+  if (flags.sup) out = wrap("sup", out);
+  if (flags.strike) out = wrap("strike", out);
+  if (flags.em) out = wrap("em", out);
+  if (flags.strong) out = wrap("strong", out);
+  return out;
+}
+
+function applyBlockStyle(blocks: Block[], flags: StyleFlags): Block[] {
+  if (!hasStyleFlags(flags)) return blocks;
+  return blocks.map((block) =>
+    block.kind === "paragraph"
+      ? { ...block, children: wrapStyleFlags(block.children, flags) }
+      : block,
+  );
+}
+
+function isPreformattedStyle(node: AnyNode): boolean {
+  const style = (attr(node, "style") ?? "").toLowerCase();
+  return /\bwhite-space\s*:\s*(?:pre|pre-wrap|break-spaces)\b/.test(style);
+}
+
+function hasInlineFormatting(node: AnyNode): boolean {
+  for (const child of children(node)) {
+    const tag = name(child);
+    if (tag === "#text" || tag === "#comment") continue;
+    if (DROP_NAMES.has(tag) || hidden(child)) continue;
+    if (tag !== "span" && tag !== "div" && tag !== "br") return true;
+    if (hasStyleFlags(styleFlags(child))) return true;
+    if (hasInlineFormatting(child)) return true;
+  }
+  return false;
+}
+
+function preformattedText(node: AnyNode): string {
+  if (hidden(node)) return "";
+  const tag = name(node);
+  if (tag === "#text") return String(node.value ?? "");
+  if (tag === "br") return "\n";
+  if (DROP_NAMES.has(tag)) return "";
+  let out = "";
+  for (const child of children(node)) out += preformattedText(child);
+  return out;
 }
 
 function annotateMath(node: AnyNode): { tex: string | null; display: boolean } {
@@ -448,21 +521,24 @@ function convertInline(node: AnyNode, ctx: Context): Inline[] {
   if (tag === "a") {
     const href = clipboardUrl(attr(node, "href"), ctx.base);
     if (href && hasVisible(kids)) {
-      return [{ kind: "link", href, title: attr(node, "title") ?? undefined, children: kids }];
+      const styled = wrapStyleFlags(kids, flags);
+      return [{ kind: "link", href, title: attr(node, "title") ?? undefined, children: styled }];
     }
-    return kids;
+    return wrapStyleFlags(kids, flags);
   }
   // Google Docs wraps the whole fragment in a bold element whose own style is
   // normal; treating it as bold would embolden the entire paste.
   const docsWrapper =
     /^(b|strong)$/.test(tag) && /^docs-internal-guid/.test(attr(node, "id") ?? "");
   if (docsWrapper) return kids;
-  if (tag === "strong" || tag === "b" || flags.strong) return wrap("strong", kids);
-  if (tag === "em" || tag === "i" || flags.em) return wrap("em", kids);
-  if (tag === "s" || tag === "strike" || tag === "del" || flags.strike) return wrap("strike", kids);
-  if (tag === "sup" || flags.sup) return wrap("sup", kids);
-  if (tag === "sub" || flags.sub) return wrap("sub", kids);
-  return kids;
+  const combined: StyleFlags = {
+    strong: tag === "strong" || tag === "b" || flags.strong,
+    em: tag === "em" || tag === "i" || flags.em,
+    strike: tag === "s" || tag === "strike" || tag === "del" || flags.strike,
+    sup: tag === "sup" || flags.sup,
+    sub: tag === "sub" || flags.sub,
+  };
+  return wrapStyleFlags(kids, combined);
 }
 
 function inlineFrom(node: AnyNode, ctx: Context): Inline[] {
@@ -657,8 +733,14 @@ function blockNode(node: AnyNode, ctx: Context): Block[] {
     return body.length > 0 ? [{ kind: "heading", level: Number(tag[1]), children: body }] : [];
   }
   if (tag === "p") {
+    if (isPreformattedStyle(node) && !hasInlineFormatting(node)) {
+      const text = preformattedText(node).replace(/\u00a0/g, " ");
+      if (/[ \t]{2,}|\n/.test(text) && text.trim() !== "") {
+        return [{ kind: "code", language: null, text }];
+      }
+    }
     const body = children(node).flatMap((child) => convertInline(child, ctx));
-    return paragraphBlocks(body);
+    return applyBlockStyle(paragraphBlocks(body), styleFlags(node));
   }
   if (tag === "ul" || tag === "ol") return listBlock(node, ctx);
   if (tag === "blockquote") {
@@ -667,9 +749,9 @@ function blockNode(node: AnyNode, ctx: Context): Block[] {
   }
   if (tag === "pre") {
     const text = textContent(node)
-      .replace(/\u00a0/g, " ")
-      .replace(/^\n+|\n+$/g, "");
-    return text ? [{ kind: "code", language: codeLanguage(node), text }] : [];
+      .replace(/\r\n?/g, "\n")
+      .replace(/\u00a0/g, " ");
+    return text.trim() !== "" ? [{ kind: "code", language: codeLanguage(node), text }] : [];
   }
   if (tag === "table") return tableBlock(node, ctx);
   if (tag === "hr") return [{ kind: "rule" }];
@@ -698,8 +780,14 @@ function blockNode(node: AnyNode, ctx: Context): Block[] {
     const { tex } = annotateMath(node);
     return tex ? [{ kind: "math", tex }] : [];
   }
+  if (isPreformattedStyle(node) && !hasInlineFormatting(node)) {
+    const text = preformattedText(node).replace(/\u00a0/g, " ");
+    if (/[ \t]{2,}|\n/.test(text) && text.trim() !== "") {
+      return [{ kind: "code", language: null, text }];
+    }
+  }
   // A generic block wrapper: recurse so its paragraphs and lists survive.
-  return convertBlocks(children(node), ctx);
+  return applyBlockStyle(convertBlocks(children(node), ctx), styleFlags(node));
 }
 
 function convertBlocks(nodes: AnyNode[], ctx: Context): Block[] {

@@ -44,7 +44,7 @@ import { readLatex } from "../src/paste/read-latex.ts";
 import { renderMarkdown } from "../src/paste/render-markdown.ts";
 import { renderTypst } from "../src/paste/render-typst.ts";
 import { renderAsciidoc } from "../src/paste/render-asciidoc.ts";
-import { escapeLatex, renderLatex } from "../src/paste/render-latex.ts";
+import { detectLatexPackages, escapeLatex, renderLatex } from "../src/paste/render-latex.ts";
 import { renderHtmlFragment } from "../src/paste/render-html.ts";
 import { readFileSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -1596,6 +1596,363 @@ console.log("\n=== rich paste list counters and task ownership ===");
     latex?.text.includes("\\item[9.] Nine") && latex.text.includes("\\item[3.] Three"),
     "LaTeX preserves the resolved counters",
     latex?.text,
+  );
+}
+
+console.log("\n=== contextual writing: emphasis, escaping, code and LaTeX compatibility ===");
+{
+  const mdRenderedText = (source) => {
+    const preview = renderChunks(source, { math: false });
+    const html = preview.chunks.join("\n").replace(/@@CODE(\d+)@@/g, (_, index) => {
+      const text = preview.codes[Number(index)]?.text ?? "";
+      return (
+        "<code>" +
+        text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;") +
+        "</code>"
+      );
+    });
+    return parseFragment(html);
+  };
+  const tagTexts = (dom, tag) => htmlNodes(dom, tag).map((node) => htmlText(node).trim());
+
+  // Emphasis next to punctuation, intraword, adjacent identical/mixed marks, and emoji.
+  for (const language of ["markdown", "asciidoc"]) {
+    const render = language === "markdown" ? mdRenderedText : renderedAsciidoc;
+    for (const [label, fragment, expectedStrong, expectedText] of [
+      ["punctuation boundary", "<p><b>Action:</b>Review</p>", ["Action:"], "Action:Review"],
+      ["adjacent identical bold", "<p><b>north</b><b>star</b></p>", ["northstar"], "northstar"],
+      ["redundant nested bold", "<p><b><strong>same</strong></b></p>", ["same"], "same"],
+      ["intraword bold", "<p>a<b>bolt</b>b</p>", ["bolt"], "aboltb"],
+      ["emoji punctuation bold", "<p>🙂<b>“quote</b>💡</p>", ["“quote"], "🙂“quote💡"],
+      [
+        "Gmail list boundary space",
+        "<ul><li><b>Action: </b>Review</li></ul>",
+        ["Action:"],
+        "Action: Review",
+      ],
+    ]) {
+      const result = await planPaste(payload(fragment), language);
+      const dom = await render(result?.text ?? "");
+      const visible = htmlText(dom).replace(/\s+/g, " ").trim();
+      check(
+        JSON.stringify(tagTexts(dom, "strong")) === JSON.stringify(expectedStrong) &&
+          visible === expectedText,
+        `${language}: ${label}`,
+        JSON.stringify({ out: result?.text, visible, strong: tagTexts(dom, "strong") }),
+      );
+    }
+
+    const mixedAdjacent = await planPaste(
+      payload("<p>Left <i>north</i><b>star</b> Right</p>"),
+      language,
+    );
+    const mixedDom = await render(mixedAdjacent?.text ?? "");
+    check(
+      JSON.stringify(tagTexts(mixedDom, "em")) === '["north"]' &&
+        JSON.stringify(tagTexts(mixedDom, "strong")) === '["star"]' &&
+        htmlText(mixedDom).replace(/\s+/g, " ").trim() === "Left northstar Right",
+      `${language}: adjacent mixed italic and bold stay separate without leaking markers`,
+      mixedAdjacent?.text,
+    );
+
+    const splitWrapped = await planPaste(
+      payload("<p><strong>One<br><br>Two</strong></p>"),
+      language,
+    );
+    const splitDom = await render(splitWrapped?.text ?? "");
+    check(
+      JSON.stringify(tagTexts(splitDom, "p")) === '["One","Two"]' &&
+        JSON.stringify(tagTexts(splitDom, "strong")) === '["One","Two"]',
+      `${language}: double <br> inside <strong> splits into two bold paragraphs`,
+      splitWrapped?.text,
+    );
+  }
+
+  // Exposed fragment edge with punctuation stays bold when inserted after a word.
+  const exposedPunct = await planPaste(payload("<strong>:signal</strong>"), "markdown");
+  const joinedDom = mdRenderedText("First" + (exposedPunct?.text ?? ""));
+  check(
+    JSON.stringify(tagTexts(joinedDom, "strong")) === '[":signal"]',
+    "Markdown inline emphasis starting with punctuation stays valid after an existing word",
+    exposedPunct?.text,
+  );
+  const lineStartContext = await planPaste(payload("<strong>:signal</strong>"), "markdown", {
+    context: { before: "", after: "" },
+  });
+  check(
+    lineStartContext?.text === "**:signal**",
+    "Markdown uses native delimiters when editor context confirms empty boundaries",
+    lineStartContext?.text,
+  );
+
+  // Markdown literal escaping: line starts, rules, fences, strikethrough, entities, alt text.
+  for (const literalText of [
+    "1. Literal",
+    "7) Literal",
+    "---",
+    "~~~",
+    "[x]: /notes",
+    "literal ~~marks~~",
+    "literal &copy; and &#35;",
+  ]) {
+    const escapedHtml = literalText
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;");
+    const result = await planPaste(payload(`<p>${escapedHtml}</p>`), "markdown");
+    const dom = mdRenderedText(result?.text ?? "");
+    check(
+      JSON.stringify(tagTexts(dom, "p")) === JSON.stringify([literalText]),
+      `Markdown literal text stays literal: ${literalText}`,
+      JSON.stringify({ out: result?.text, actual: tagTexts(dom, "p") }),
+    );
+  }
+  const secondLine = await planPaste(payload("<p>Start<br>1. Literal</p>"), "markdown");
+  const secondLineDom = mdRenderedText(secondLine?.text ?? "");
+  check(
+    htmlNodes(secondLineDom, "li").length === 0 &&
+      htmlText(secondLineDom).replace(/\s+/g, " ").trim() === "Start1. Literal",
+    "Markdown escapes ordered list marker after a hard break",
+    secondLine?.text,
+  );
+  const altEntity = await planPaste(
+    payload("<p><img src='notes.png' alt='A [B] &amp;copy;'></p>"),
+    "markdown",
+  );
+  const altDom = mdRenderedText(altEntity?.text ?? "");
+  check(
+    htmlAttribute(htmlNodes(altDom, "img")[0], "alt") === "A [B] &copy;",
+    "Markdown image alt preserves brackets and literal entities",
+    altEntity?.text,
+  );
+  const mathPipeTable = await planPaste(
+    payload("<table><tr><th>A</th></tr><tr><td>$|x|$</td></tr></table>"),
+    "markdown",
+  );
+  check(
+    renderChunks(mathPipeTable?.text ?? "", { math: true }).maths.some((m) => m.body === "|x|"),
+    "Markdown table cell keeps inline math pipes intact",
+    mathPipeTable?.text,
+  );
+
+  // HTML inline styles, block styles, pre-wrap and trailing <pre> newlines.
+  const preWrap = await planPaste(
+    payload("<div style='white-space: pre-wrap'>One  two\nThree</div>"),
+    "markdown",
+  );
+  const preWrapDom = mdRenderedText(preWrap?.text ?? "");
+  check(
+    /  two[\s\S]*Three/.test(preWrap?.text ?? "") && htmlNodes(preWrapDom, "pre").length === 1,
+    "white-space: pre-wrap preserves repeated spaces and newlines",
+    preWrap?.text,
+  );
+  const literalPre = await planPaste(payload("<pre>A\n\n</pre>"), "markdown");
+  const literalPreDom = mdRenderedText(literalPre?.text ?? "");
+  check(
+    htmlText(htmlNodes(literalPreDom, "code")[0] ?? literalPreDom) === "A\n\n",
+    "<pre> preserves trailing blank lines",
+    JSON.stringify(literalPre?.text),
+  );
+  const blockStyle = await planPaste(
+    payload("<div style='font-weight: 700'>Heavy</div>"),
+    "markdown",
+  );
+  check(
+    JSON.stringify(tagTexts(mdRenderedText(blockStyle?.text ?? ""), "strong")) === '["Heavy"]',
+    "block-level font-weight style is preserved",
+    blockStyle?.text,
+  );
+  const combinedStyle = await planPaste(
+    payload("<p>A <span style='font-weight:700;font-style:italic'>heavy</span> word</p>"),
+    "markdown",
+  );
+  const combinedDom = mdRenderedText(combinedStyle?.text ?? "");
+  check(
+    JSON.stringify(tagTexts(combinedDom, "strong")) === '["heavy"]' &&
+      JSON.stringify(tagTexts(combinedDom, "em")) === '["heavy"]',
+    "combined bold and italic inline styles preserve both marks",
+    combinedStyle?.text,
+  );
+  const styledLink = await planPaste(
+    payload("<p>A <a style='font-weight:bold' href='https://example.test/'>link</a></p>"),
+    "markdown",
+  );
+  const styledLinkDom = mdRenderedText(styledLink?.text ?? "");
+  check(
+    JSON.stringify(tagTexts(styledLinkDom, "strong")) === '["link"]' &&
+      htmlAttribute(htmlNodes(styledLinkDom, "a")[0], "href") === "https://example.test/",
+    "styled link preserves both emphasis and href",
+    styledLink?.text,
+  );
+
+  // AsciiDoc contextual escaping, code, links and math brackets.
+  const adocAttr = await planPaste(payload("<p>literal {empty} end</p>"), "asciidoc");
+  check(
+    htmlText(await renderedAsciidoc(adocAttr?.text ?? "")).trim() === "literal {empty} end",
+    "AsciiDoc escapes literal attribute references",
+    adocAttr?.text,
+  );
+  const adocCodeTick = await planPaste(payload("<p>Run <code>a`b</code>.</p>"), "asciidoc");
+  check(
+    JSON.stringify(tagTexts(await renderedAsciidoc(adocCodeTick?.text ?? ""), "code")) ===
+      '["a`b"]',
+    "AsciiDoc inline code preserves literal backticks without extra backslashes",
+    adocCodeTick?.text,
+  );
+  const adocFence = await planPaste(payload("<pre><code>A\n----\nB</code></pre>"), "asciidoc");
+  const adocFencePre = tagTexts(await renderedAsciidoc(adocFence?.text ?? ""), "pre");
+  check(
+    adocFencePre.length === 1 && adocFencePre[0].includes("----") && adocFencePre[0].includes("B"),
+    "AsciiDoc listing fence widens beyond ---- inside code",
+    adocFence?.text,
+  );
+  const adocLink = await planPaste(
+    payload("<p>Open <a href='https://example.test/notes'>One, Two [draft]</a> now.</p>"),
+    "asciidoc",
+  );
+  const adocLinkDom = await renderedAsciidoc(adocLink?.text ?? "");
+  check(
+    htmlAttribute(htmlNodes(adocLinkDom, "a")[0], "href") === "https://example.test/notes" &&
+      htmlText(htmlNodes(adocLinkDom, "a")[0]).trim() === "One, Two [draft]",
+    "AsciiDoc link preserves commas and brackets in its label",
+    adocLink?.text,
+  );
+  const adocMathBracket = await planPaste(payload("<p>A $[x,y]$ B</p>"), "asciidoc");
+  const adocMathChunks = await renderAsciidocChunks(adocMathBracket?.text ?? "", {
+    baseDir: null,
+    sourcePath: "",
+    math: true,
+  });
+  check(
+    JSON.stringify(adocMathChunks.maths.map((m) => m.body)) === '["[x,y]"]',
+    "AsciiDoc inline math escapes closing brackets",
+    adocMathBracket?.text,
+  );
+
+  // Typst contextual writing: intraword, spaces, raw ticks, literal enum, start counter.
+  const typstIntraword = await planPaste(payload("<p>a<b>bolt</b>b</p>"), "typst");
+  check(
+    typstIntraword?.text === "a#strong[bolt]b",
+    "Typst uses #strong[...] for intraword emphasis",
+    typstIntraword?.text,
+  );
+  const typstSpaces = await planPaste(
+    payload("<p>See<strong> the plan </strong>today</p>"),
+    "typst",
+  );
+  check(
+    typstSpaces?.text === "See *the plan* today",
+    "Typst hoists boundary spaces outside emphasis delimiters",
+    typstSpaces?.text,
+  );
+  const typstTicks = await planPaste(payload("<p>Use <code>`key`</code> here.</p>"), "typst");
+  check(
+    typstTicks?.text === 'Use #raw("`key`") here.',
+    "Typst uses #raw(...) when inline code contains backticks",
+    typstTicks?.text,
+  );
+  const typstEnum = await planPaste(payload("<p>7. Literal</p>"), "typst");
+  check(
+    typstEnum?.text === "7\\. Literal",
+    "Typst escapes literal numbered-list prefixes",
+    typstEnum?.text,
+  );
+  const typstStart = await planPaste(
+    payload("<ol start='9'><li>Nine</li><li>Ten</li></ol>"),
+    "typst",
+  );
+  check(
+    typstStart?.text === "#enum(start: 9, [Nine], [Ten])",
+    "Typst emits #enum(start: n, ...) for positive non-1 start counters",
+    typstStart?.text,
+  );
+
+  // LaTeX contextual writing: package-free fallback vs loaded packages, code spaces, verbatim safety.
+  const detectedPkgs = detectLatexPackages(
+    "\\documentclass{article}\n% \\usepackage{ignored}\n\\usepackage{hyperref, amssymb}\n" +
+      "\\usepackage[normalem]{ulem}\n\\begin{document}\n\\usepackage{late}\n\\end{document}",
+  );
+  check(
+    detectedPkgs.has("hyperref") &&
+      detectedPkgs.has("amssymb") &&
+      detectedPkgs.has("ulem") &&
+      !detectedPkgs.has("ignored") &&
+      !detectedPkgs.has("late"),
+    "detectLatexPackages reads active preamble packages and ignores comments and body",
+    JSON.stringify([...detectedPkgs]),
+  );
+
+  const plainStrike = await planPaste(payload("<p>A <del>signal</del> here.</p>"), "latex");
+  check(
+    plainStrike?.text === "A signal here." &&
+      plainStrike.notices.some((note) => note.includes("ulem")),
+    "LaTeX strikethrough degrades safely without ulem and reports a notice",
+    JSON.stringify(plainStrike),
+  );
+  const pkgStrike = await planPaste(payload("<p>A <del>signal</del> here.</p>"), "latex", {
+    documentText: "\\documentclass{article}\n\\usepackage[normalem]{ulem}\n\\begin{document}\n",
+  });
+  check(
+    pkgStrike?.text === "A \\sout{signal} here." && pkgStrike.notices.length === 0,
+    "LaTeX strikethrough emits \\sout when ulem is loaded",
+    JSON.stringify(pkgStrike),
+  );
+
+  const plainHref = await planPaste(
+    payload("<p>Read <a href='https://example.test/'>this</a>.</p>"),
+    "latex",
+  );
+  check(
+    plainHref?.text === "Read this (\\texttt{https://example.test/})." &&
+      plainHref.notices.some((note) => note.includes("hyperref")),
+    "LaTeX link degrades safely without hyperref while keeping text and URL",
+    JSON.stringify(plainHref),
+  );
+  const pkgHref = await planPaste(
+    payload("<p>Read <a href='https://example.test/'>this</a>.</p>"),
+    "latex",
+    { documentText: "\\documentclass{article}\n\\usepackage{hyperref}\n\\begin{document}\n" },
+  );
+  check(
+    pkgHref?.text === "Read \\href{https://example.test/}{this}." && pkgHref.notices.length === 0,
+    "LaTeX link emits \\href when hyperref is loaded",
+    JSON.stringify(pkgHref),
+  );
+
+  const plainTask = await planPaste(
+    payload("<ul><li><input type='checkbox' checked>Done</li></ul>"),
+    "latex",
+  );
+  check(
+    plainTask?.text.includes("\\item[\\texttt{[x]}] Done") &&
+      !plainTask.text.includes("\\checkmark"),
+    "LaTeX task list degrades safely without amssymb",
+    plainTask?.text,
+  );
+  const pkgTask = await planPaste(
+    payload("<ul><li><input type='checkbox' checked>Done</li></ul>"),
+    "latex",
+    { documentText: "\\documentclass{article}\n\\usepackage{amssymb}\n\\begin{document}\n" },
+  );
+  check(
+    pkgTask?.text.includes("\\item[$\\checkmark$] Done"),
+    "LaTeX task list emits $\\checkmark$ when amssymb is loaded",
+    pkgTask?.text,
+  );
+
+  const codeSpaces = await planPaste(payload("<p>A <code>x    y</code>.</p>"), "latex");
+  check(
+    codeSpaces?.text === "A \\texttt{x~~~~y}.",
+    "LaTeX inline code preserves runs of spaces",
+    codeSpaces?.text,
+  );
+  const verbatimEnd = await planPaste(payload("<pre>first\n\\end{verbatim}\nlast</pre>"), "latex");
+  check(
+    !verbatimEnd?.text.includes("\\begin{verbatim}") &&
+      verbatimEnd?.text.includes("\\textbackslash{}end\\{verbatim\\}") &&
+      verbatimEnd?.text.includes("last"),
+    "LaTeX code block containing \\end{verbatim} avoids premature environment close",
+    verbatimEnd?.text,
   );
 }
 

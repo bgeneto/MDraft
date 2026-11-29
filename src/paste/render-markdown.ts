@@ -1,20 +1,53 @@
 //! Intermediate representation → GitHub-flavoured Markdown.
 
 import type { Align, Block, Inline, PasteList, PasteTable } from "./ir.ts";
-import { inlineText, listNumbers, tableRows } from "./ir.ts";
+import {
+  inlineText,
+  isBlockFragment,
+  listNumbers,
+  prepareEmphasisInline,
+  tableRows,
+} from "./ir.ts";
 import { renderHtmlFragment } from "./render-html.ts";
 import { escapeMarkdownImagePath } from "../image-syntax.ts";
 
-function escapeText(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/([`*_[\]<>$])/g, "\\$1");
+export interface RenderMarkdownOptions {
+  /** Characters immediately surrounding an inline paste in the editor. */
+  context?: { before?: string; after?: string };
+}
+
+function escapeEntities(value: string): string {
+  return value.replace(/&(?=(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]+);)/gi, "\\&");
+}
+
+function escapeImageAlt(value: string, inTableCell = false): string {
+  let out = value
+    .replace(/\\/g, "\\\\")
+    .replace(/([`*_~[\]<>$])/g, "\\$1")
+    .replace(/&(?=(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]+);)/gi, "&amp;");
+  if (inTableCell) out = out.replace(/\|/g, "\\|");
+  return out;
+}
+
+function escapeText(value: string, inTableCell = false): string {
+  let out = value.replace(/\\/g, "\\\\").replace(/([`*_~[\]<>$])/g, "\\$1");
+  out = escapeEntities(out);
+  if (inTableCell) out = out.replace(/\|/g, "\\|");
+  return out;
 }
 
 function escapeLineStarts(value: string): string {
   return value
     .split("\n")
     .map((line) => {
-      if (/^\s{0,3}(?:#{1,6}\s|[-+>]\s|\d+[.)]\s)/.test(line)) {
-        return line.replace(/^(\s{0,3})([#\-+>]|\d+[.)])/, "$1\\$2");
+      if (/^\s{0,3}(?:(?:-\s*){3,}|(?:_\s*){3,}|(?:\*\s*){3,}|-+|=+)\s*$/.test(line)) {
+        return line.replace(/^(\s{0,3})([-_*=])/, "$1\\$2");
+      }
+      if (/^\s{0,3}\d{1,9}[.)](?:\s|$)/.test(line)) {
+        return line.replace(/^(\s{0,3}\d{1,9})([.)])/, "$1\\$2");
+      }
+      if (/^\s{0,3}(?:#{1,6}(?:\s|$)|[-+*](?:\s|$)|>)/.test(line)) {
+        return line.replace(/^(\s{0,3})([#\-+*>])/, "$1\\$2");
       }
       return line;
     })
@@ -40,66 +73,270 @@ function linkDestination(href: string): string {
   return href;
 }
 
-const emphasisMarkers = { strong: "**", em: "*", strike: "~~" };
+type EmphasisKind = "strong" | "em" | "strike";
+const emphasisMarkers: Record<EmphasisKind, string> = { strong: "**", em: "*", strike: "~~" };
+const emphasisTags: Record<EmphasisKind, string> = { strong: "strong", em: "em", strike: "del" };
 
-function delimitEmphasis(body: string, marker: string): string {
-  // Markdown delimiters need non-whitespace on the inside. HTML may put the
-  // separating space inside the tag, so keep it outside the delimiters.
-  const content = body.trim();
-  if (!content) return body;
-  const start = body.indexOf(content);
-  return `${body.slice(0, start)}${marker}${content}${marker}${body.slice(start + content.length)}`;
+function firstCodePoint(value: string): string {
+  if (!value) return "";
+  const cp = value.codePointAt(0);
+  return cp === undefined ? "" : String.fromCodePoint(cp);
 }
 
-function appendInlineText(out: string, next: string): string {
-  // A moved space may meet an existing separator. Keep nonbreaking spaces.
-  return out + (out.endsWith(" ") && next.startsWith(" ") ? next.slice(1) : next);
+function lastCodePoint(value: string): string {
+  if (!value) return "";
+  const chars = Array.from(value);
+  return chars[chars.length - 1] ?? "";
 }
 
-function renderInline(nodes: readonly Inline[]): string {
+type CharKind = "empty" | "space" | "ascii-punct" | "punct" | "word";
+
+function classifyChar(ch: string): CharKind {
+  if (!ch) return "empty";
+  if (/^\p{White_Space}$/u.test(ch)) return "space";
+  if (/^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/.test(ch)) return "ascii-punct";
+  if (/^[\p{P}\p{S}]$/u.test(ch)) return "punct";
+  return "word";
+}
+
+function nodeVisibleText(node: Inline): string {
+  switch (node.kind) {
+    case "text":
+      return node.value;
+    case "code":
+      // Code spans are delimited by backticks in Markdown, so internal edge
+      // spaces never touch surrounding emphasis delimiters.
+      return `\`${node.value}\``;
+    case "math":
+      return `$${node.tex}$`;
+    case "break":
+      return "\n";
+    case "image":
+      return node.alt || "!";
+    default:
+      return node.children.map(nodeVisibleText).join("");
+  }
+}
+
+interface InlineContext {
+  inTableCell: boolean;
+  leftBoundary: string | null;
+  rightBoundary: string | null;
+  outerDelimiterChar: string | null;
+}
+
+function canUseEmphasisDelimiter(
+  kind: EmphasisKind,
+  innerVisible: string,
+  prevVisible: string,
+  nextVisible: string,
+  prevEndedWithDelimiter: string | null,
+  nextStartsWithDelimiter: string | null,
+  exposedLeft: boolean,
+  exposedRight: boolean,
+  ctx: InlineContext,
+): boolean {
+  const delimiterChar = emphasisMarkers[kind][0];
+  if (prevEndedWithDelimiter === delimiterChar || nextStartsWithDelimiter === delimiterChar) {
+    return false;
+  }
+  const firstInner = classifyChar(firstCodePoint(innerVisible));
+  const lastInner = classifyChar(lastCodePoint(innerVisible));
+  if (firstInner === "empty" || firstInner === "space" || lastInner === "space") return false;
+
+  const leftKind: CharKind = prevVisible
+    ? classifyChar(lastCodePoint(prevVisible))
+    : exposedLeft
+      ? ctx.leftBoundary !== null
+        ? classifyChar(lastCodePoint(ctx.leftBoundary))
+        : "word"
+      : "empty";
+  const rightKind: CharKind = nextVisible
+    ? classifyChar(firstCodePoint(nextVisible))
+    : exposedRight
+      ? ctx.rightBoundary !== null
+        ? classifyChar(firstCodePoint(ctx.rightBoundary))
+        : "word"
+      : "empty";
+
+  const openOk =
+    firstInner === "word" ||
+    leftKind === "empty" ||
+    leftKind === "space" ||
+    leftKind === "ascii-punct";
+  const closeOk =
+    lastInner === "word" ||
+    rightKind === "empty" ||
+    rightKind === "space" ||
+    rightKind === "ascii-punct";
+  return openOk && closeOk;
+}
+
+function renderInlineNodes(
+  rawNodes: readonly Inline[],
+  ctx: InlineContext,
+  allowExposedBoundary: boolean,
+): { text: string; startedWithDelimiter: string | null; endedWithDelimiter: string | null } {
+  const nodes = prepareEmphasisInline(rawNodes);
   let out = "";
-  for (const node of nodes) {
+  let firstDelimiter: string | null = null;
+  let prevDelimiter: string | null = null;
+
+  for (let index = 0; index < nodes.length; index += 1) {
+    const node = nodes[index];
+    const prevNode = index > 0 ? nodes[index - 1] : null;
+    const nextNode = index + 1 < nodes.length ? nodes[index + 1] : null;
+    const prevVisible = prevNode ? nodeVisibleText(prevNode) : "";
+    const nextVisible = nextNode ? nodeVisibleText(nextNode) : "";
+    const nextDelimiterHint =
+      nextNode &&
+      (nextNode.kind === "strong" || nextNode.kind === "em" || nextNode.kind === "strike")
+        ? emphasisMarkers[nextNode.kind][0]
+        : null;
+
+    let piece = "";
+    let startedDelim: string | null = null;
+    let endedDelim: string | null = null;
+
     switch (node.kind) {
       case "text":
-        out = appendInlineText(out, escapeText(node.value));
+        piece = escapeText(node.value, ctx.inTableCell);
         break;
       case "strong":
       case "em":
-      case "strike":
-        out = appendInlineText(
-          out,
-          delimitEmphasis(renderInline(node.children), emphasisMarkers[node.kind]),
+      case "strike": {
+        const innerVisible = node.children.map(nodeVisibleText).join("");
+        const marker = emphasisMarkers[node.kind];
+        const delimiterChar = marker[0];
+        const exposedLeft = allowExposedBoundary && index === 0;
+        const exposedRight = allowExposedBoundary && index === nodes.length - 1;
+        const useDelimiter = canUseEmphasisDelimiter(
+          node.kind,
+          innerVisible,
+          prevVisible,
+          nextVisible,
+          prevDelimiter,
+          nextDelimiterHint,
+          exposedLeft,
+          exposedRight,
+          ctx,
         );
+        if (useDelimiter) {
+          // If an inner emphasis uses the same delimiter (e.g. strong > em → ***word***),
+          // keep native nesting when the inner node also occupies the whole span.
+          const inner = renderInlineNodes(
+            node.children,
+            {
+              inTableCell: ctx.inTableCell,
+              leftBoundary: prevVisible || (exposedLeft ? ctx.leftBoundary : ""),
+              rightBoundary: nextVisible || (exposedRight ? ctx.rightBoundary : ""),
+              outerDelimiterChar: delimiterChar,
+            },
+            exposedLeft || exposedRight,
+          );
+          const sameEdge =
+            node.children.length === 1 &&
+            (node.children[0].kind === "strong" ||
+              node.children[0].kind === "em" ||
+              node.children[0].kind === "strike");
+          const innerSafe =
+            !inner.text ||
+            sameEdge ||
+            (inner.startedWithDelimiter !== delimiterChar &&
+              inner.endedWithDelimiter !== delimiterChar);
+          if (innerSafe) {
+            piece = `${marker}${inner.text}${marker}`;
+            startedDelim = delimiterChar;
+            endedDelim = delimiterChar;
+            break;
+          }
+        }
+        const tag = emphasisTags[node.kind];
+        const inner = renderInlineNodes(
+          node.children,
+          {
+            inTableCell: ctx.inTableCell,
+            leftBoundary: ">",
+            rightBoundary: "<",
+            outerDelimiterChar: null,
+          },
+          false,
+        );
+        piece = `<${tag}>${inner.text}</${tag}>`;
         break;
+      }
       case "code":
-        out += codeSpan(node.value);
+        piece = codeSpan(node.value);
         break;
       case "link": {
-        const body = renderInline(node.children) || escapeText(node.href);
+        const body =
+          renderInlineNodes(
+            node.children,
+            { ...ctx, leftBoundary: "[", rightBoundary: "]", outerDelimiterChar: null },
+            false,
+          ).text || escapeText(node.href, ctx.inTableCell);
         const title = node.title ? ` "${node.title.replace(/"/g, '\\"')}"` : "";
-        out += `[${body}](${linkDestination(node.href)}${title})`;
+        piece = `[${body}](${linkDestination(node.href)}${title})`;
         break;
       }
       case "image": {
         const title = node.title ? ` "${node.title.replace(/"/g, '\\"')}"` : "";
-        out += `![${node.alt.replace(/\]/g, "\\]")}](${linkDestination(escapeMarkdownImagePath(node.src))}${title})`;
+        piece = `![${escapeImageAlt(node.alt, ctx.inTableCell)}](${linkDestination(escapeMarkdownImagePath(node.src))}${title})`;
         break;
       }
       case "math":
-        out += node.display ? `\n\n$$\n${node.tex}\n$$\n\n` : `$${node.tex}$`;
+        piece = node.display ? `\n\n$$\n${node.tex}\n$$\n\n` : `$${node.tex}$`;
         break;
       case "break":
-        out += "\\\n";
+        piece = "\\\n";
         break;
-      case "sup":
-        out += `<sup>${renderInline(node.children)}</sup>`;
+      case "sup": {
+        const inner = renderInlineNodes(
+          node.children,
+          { ...ctx, leftBoundary: ">", rightBoundary: "<", outerDelimiterChar: null },
+          false,
+        );
+        piece = `<sup>${inner.text}</sup>`;
         break;
-      case "sub":
-        out += `<sub>${renderInline(node.children)}</sub>`;
+      }
+      case "sub": {
+        const inner = renderInlineNodes(
+          node.children,
+          { ...ctx, leftBoundary: ">", rightBoundary: "<", outerDelimiterChar: null },
+          false,
+        );
+        piece = `<sub>${inner.text}</sub>`;
         break;
+      }
     }
+
+    if (index === 0) firstDelimiter = startedDelim;
+    prevDelimiter = endedDelim;
+    out += piece;
   }
-  return out;
+
+  return { text: out, startedWithDelimiter: firstDelimiter, endedWithDelimiter: prevDelimiter };
+}
+
+function renderInline(
+  nodes: readonly Inline[],
+  options: {
+    inTableCell?: boolean;
+    leftBoundary?: string | null;
+    rightBoundary?: string | null;
+    allowExposedBoundary?: boolean;
+  } = {},
+): string {
+  return renderInlineNodes(
+    nodes,
+    {
+      inTableCell: options.inTableCell ?? false,
+      leftBoundary: options.leftBoundary ?? null,
+      rightBoundary: options.rightBoundary ?? null,
+      outerDelimiterChar: null,
+    },
+    options.allowExposedBoundary ?? false,
+  ).text;
 }
 
 function renderList(block: PasteList): string {
@@ -128,7 +365,7 @@ function renderList(block: PasteList): string {
 }
 
 function renderTableCell(nodes: readonly Inline[]): string {
-  return renderInline(nodes).replace(/\|/g, "\\|").replace(/\n/g, "<br>");
+  return renderInline(nodes, { inTableCell: true }).replace(/\n/g, "<br>");
 }
 
 function alignment(align: Align): string {
@@ -143,7 +380,7 @@ function needsHtmlCell(nodes: readonly Inline[]): boolean {
     (node) =>
       node.kind === "break" ||
       (node.kind === "code" && node.value.includes("|")) ||
-      (node.kind === "math" && (node.display || node.tex.includes("|"))) ||
+      (node.kind === "math" && node.display === true) ||
       ("children" in node && needsHtmlCell(node.children)),
   );
 }
@@ -184,12 +421,22 @@ function indent(value: string, prefix: string): string {
     .join("\n");
 }
 
-export function renderBlocks(blocks: readonly Block[]): string {
+export function renderBlocks(
+  blocks: readonly Block[],
+  options: RenderMarkdownOptions = {},
+): string {
+  const inlineFragment = !isBlockFragment(blocks);
   return blocks
     .map((block) => {
       switch (block.kind) {
         case "paragraph":
-          return escapeLineStarts(renderInline(block.children));
+          return escapeLineStarts(
+            renderInline(block.children, {
+              leftBoundary: options.context?.before ?? null,
+              rightBoundary: options.context?.after ?? null,
+              allowExposedBoundary: inlineFragment,
+            }),
+          );
         case "heading":
           return `${"#".repeat(Math.min(6, Math.max(1, block.level)))} ${renderInline(block.children)}`;
         case "list":
@@ -213,8 +460,11 @@ export function renderBlocks(blocks: readonly Block[]): string {
     .join("\n\n");
 }
 
-export function renderMarkdown(blocks: readonly Block[]): string {
-  return renderBlocks(blocks).trim();
+export function renderMarkdown(
+  blocks: readonly Block[],
+  options: RenderMarkdownOptions = {},
+): string {
+  return renderBlocks(blocks, options).trim();
 }
 
 /** Exposed for the Node matrix, which folds rendered text back to compare it. */

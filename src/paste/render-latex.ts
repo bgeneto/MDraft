@@ -1,21 +1,48 @@
 //! Intermediate representation → LaTeX.
 //!
-//! The fifth destination in the paste matrix, and the one that was missing: until
-//! now `literalFor` fell through to `renderHtmlFragment` for LaTeX, so plain text
-//! pasted into a `.tex` buffer arrived as HTML.
-//!
 //! **Escaping is the whole game here.** LaTeX treats `# $ % & _ { } ~ ^ \` as
 //! markup, so a pasted sentence containing `50%` or `a_b` is a compile error
 //! rather than text. Every literal string goes through {@link escapeLatex}, and
 //! the only characters that reach the output unescaped are the ones this module
 //! writes itself.
 //!
-//! The block wrappers come from `latex-commands.ts`, so a pasted table and
-//! Format › Table cannot produce different bytes — the same rule the completion
-//! catalog follows for its snippets.
+//! Commands that require optional packages (`\sout` from `ulem`, `\href` from
+//! `hyperref`, `\checkmark`/`\square` from `amssymb`) are emitted only when
+//! the destination document is known to load the package. Without that
+//! evidence, the writer degrades to plain-LaTeX syntax that compiles in a bare
+//! `article` preamble and reports the degradation.
 
 import type { Block, Inline, PasteList, PasteTable } from "./ir.ts";
-import { inlineText, listNumbers, tableRows } from "./ir.ts";
+import { inlineText, listNumbers, normalizeInline, tableRows } from "./ir.ts";
+
+export interface RenderLatexOptions {
+  /** Packages known to be loaded by the destination document preamble. */
+  packages?: ReadonlySet<string>;
+  /** Called when a construct degrades to a package-free fallback. */
+  report?: (notice: string) => void;
+}
+
+/**
+ * Extract package names from `\usepackage` / `\RequirePackage` calls in a
+ * LaTeX preamble (ignoring `%` comments and stopping at `\begin{document}`).
+ */
+export function detectLatexPackages(source: string): Set<string> {
+  const packages = new Set<string>();
+  const bodyIndex = source.indexOf("\\begin{document}");
+  const preamble = bodyIndex >= 0 ? source.slice(0, bodyIndex) : source;
+  const cleaned = preamble
+    .split("\n")
+    .map((line) => line.replace(/(?<!\\)%.*$/, ""))
+    .join("\n");
+  const pattern = /\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{([^}]+)\}/g;
+  for (const match of cleaned.matchAll(pattern)) {
+    for (const item of match[1].split(",")) {
+      const name = item.trim();
+      if (name) packages.add(name);
+    }
+  }
+  return packages;
+}
 
 /**
  * Escape the ten characters LaTeX treats as markup.
@@ -38,6 +65,11 @@ export function escapeLatex(value: string): string {
     .join("\\textbackslash{}");
 }
 
+/** Escape inline or literal code while preserving repeated and edge spaces. */
+function escapeLatexCode(value: string): string {
+  return escapeLatex(value).replace(/^ +| +$| {2,}/g, (run) => "~".repeat(run.length));
+}
+
 /** A URL for `\href` and `\includegraphics`: braces and backslashes break them. */
 function escapeUrl(value: string): string {
   return value.replace(/\\/g, "/").replace(/([{}%#])/g, "\\$1");
@@ -51,7 +83,8 @@ function sectionCommand(level: number): string {
   return commands[Math.min(commands.length - 1, Math.max(0, level - 1))];
 }
 
-function renderInline(nodes: readonly Inline[]): string {
+function renderInline(rawNodes: readonly Inline[], options: RenderLatexOptions): string {
+  const nodes = normalizeInline(rawNodes);
   let out = "";
   for (const node of nodes) {
     switch (node.kind) {
@@ -59,38 +92,54 @@ function renderInline(nodes: readonly Inline[]): string {
         out += escapeLatex(node.value);
         break;
       case "strong": {
-        const body = renderInline(node.children);
+        const body = renderInline(node.children, options);
         out += body ? `\\textbf{${body}}` : "";
         break;
       }
       case "em": {
-        const body = renderInline(node.children);
+        const body = renderInline(node.children, options);
         out += body ? `\\emph{${body}}` : "";
         break;
       }
       case "strike": {
-        // `\sout` needs `ulem`, which the reference document loads; a document
-        // that does not still compiles, because the wrapper degrades to plain
-        // text in the reader's eyes rather than failing.
-        const body = renderInline(node.children);
-        out += body ? `\\sout{${body}}` : "";
+        const body = renderInline(node.children, options);
+        if (!body) break;
+        if (options.packages?.has("ulem")) {
+          out += `\\sout{${body}}`;
+        } else if (options.packages?.has("soul")) {
+          out += `\\st{${body}}`;
+        } else {
+          options.report?.("LaTeX strikethrough requires the ulem package; pasted as plain text.");
+          out += body;
+        }
         break;
       }
       case "code":
-        out += `\\texttt{${escapeLatex(node.value)}}`;
+        out += `\\texttt{${escapeLatexCode(node.value)}}`;
         break;
       case "link": {
-        const body = renderInline(node.children) || escapeLatex(node.href);
-        out += `\\href{${escapeUrl(node.href)}}{${body}}`;
+        const body = renderInline(node.children, options) || escapeLatex(node.href);
+        if (options.packages?.has("hyperref")) {
+          out += `\\href{${escapeUrl(node.href)}}{${body}}`;
+        } else {
+          options.report?.(
+            "LaTeX links require the hyperref package; pasted with the URL in text.",
+          );
+          const escapedHref = escapeLatexCode(node.href);
+          out +=
+            body === escapeLatex(node.href)
+              ? `\\texttt{${escapedHref}}`
+              : `${body} (\\texttt{${escapedHref}})`;
+        }
         break;
       }
       case "image": {
         // A width hint becomes a fraction of the line, which is what a pasted
         // image almost always wants; without one the image keeps its own size.
-        const options = node.width
+        const optionsText = node.width
           ? `[width=${Math.min(1, node.width / 800).toFixed(2)}\\linewidth]`
           : "";
-        out += `\\includegraphics${options}{${escapeUrl(node.src)}}`;
+        out += `\\includegraphics${optionsText}{${escapeUrl(node.src)}}`;
         break;
       }
       case "math":
@@ -102,19 +151,20 @@ function renderInline(nodes: readonly Inline[]): string {
         out += "\\\\\n";
         break;
       case "sup":
-        out += `\\textsuperscript{${renderInline(node.children)}}`;
+        out += `\\textsuperscript{${renderInline(node.children, options)}}`;
         break;
       case "sub":
-        out += `\\textsubscript{${renderInline(node.children)}}`;
+        out += `\\textsubscript{${renderInline(node.children, options)}}`;
         break;
     }
   }
   return out;
 }
 
-function renderList(block: PasteList): string {
+function renderList(block: PasteList, options: RenderLatexOptions): string {
   const environment = block.ordered ? "enumerate" : "itemize";
   const numbers = block.ordered ? listNumbers(block) : [];
+  const hasAmsSymb = options.packages?.has("amssymb") ?? false;
   const explicit =
     block.ordered &&
     (block.reversed ||
@@ -122,17 +172,17 @@ function renderList(block: PasteList): string {
       block.items.some((item) => item.value !== undefined || item.task));
   const items = block.items
     .map((item, index) => {
-      // A task item has no LaTeX syntax; the marker becomes a literal checkbox,
-      // which is what `latexUnsupported("task")` tells the reader to write.
-      const marker =
-        item.task === "done" ? "[\\checkmark] " : item.task === "todo" ? "$\\square$ " : "";
-      const body = renderBlocks(item.blocks).trim();
+      const doneSymbol = hasAmsSymb ? "$\\checkmark$" : "\\texttt{[x]}";
+      const todoSymbol = hasAmsSymb ? "$\\square$" : "\\texttt{[ ]}";
+      const body = renderBlocks(item.blocks, options).trim();
       if (explicit) {
         const task =
-          item.task === "done" ? "$\\checkmark$ " : item.task === "todo" ? "$\\square$ " : "";
+          item.task === "done" ? `${doneSymbol} ` : item.task === "todo" ? `${todoSymbol} ` : "";
         return `  \\item[${numbers[index]}.] ${task}${body}`;
       }
-      return `  \\item ${marker}${body}`;
+      if (item.task === "done") return `  \\item[${doneSymbol}] ${body}`;
+      if (item.task === "todo") return `  \\item[${todoSymbol}] ${body}`;
+      return `  \\item ${body}`;
     })
     .join("\n");
   return `\\begin{${environment}}\n${items}\n\\end{${environment}}`;
@@ -156,12 +206,12 @@ function tableCellLines(nodes: readonly Inline[]): Inline[][] {
   return lines;
 }
 
-function renderTableCell(nodes: readonly Inline[]): string {
-  const lines = tableCellLines(nodes).map(renderInline);
+function renderTableCell(nodes: readonly Inline[], options: RenderLatexOptions): string {
+  const lines = tableCellLines(nodes).map((line) => renderInline(line, options));
   return lines.length > 1 ? `\\shortstack[l]{${lines.join(" \\\\ ")}}` : lines[0];
 }
 
-function renderTable(block: PasteTable): string {
+function renderTable(block: PasteTable, options: RenderLatexOptions): string {
   const columns = Math.max(block.header?.length ?? 0, ...block.rows.map((row) => row.length), 1);
   const alignment = (value: string | null | undefined) =>
     value === "right" ? "r" : value === "center" ? "c" : "l";
@@ -171,7 +221,7 @@ function renderTable(block: PasteTable): string {
   const lines: string[] = [
     "\\begin{table}[htbp]",
     "  \\centering",
-    ...(block.caption ? [`  \\caption{${renderInline(block.caption)}}`] : []),
+    ...(block.caption ? [`  \\caption{${renderInline(block.caption, options)}}`] : []),
     `  \\begin{tabular}{${spec}}`,
     "    \\hline",
   ];
@@ -181,7 +231,7 @@ function renderTable(block: PasteTable): string {
     for (let column = 0; column < columns;) {
       const placement = placements.get(column);
       const span = placement?.colspan ?? 1;
-      const value = renderTableCell(row[column] ?? []);
+      const value = renderTableCell(row[column] ?? [], options);
       cells.push(
         span > 1 ? `\\multicolumn{${span}}{${alignment(placement?.align)}}{${value}}` : value,
       );
@@ -194,23 +244,32 @@ function renderTable(block: PasteTable): string {
   return lines.join("\n");
 }
 
-function renderBlocks(blocks: readonly Block[]): string {
+function renderCodeBlock(text: string): string {
+  if (!text.includes("\\end{verbatim}")) {
+    return `\\begin{verbatim}\n${text}\n\\end{verbatim}`;
+  }
+  // A literal `\end{verbatim}` closes the verbatim environment prematurely.
+  // Fall back to a package-free monospace block with escaped lines.
+  const lines = text.split("\n").map((line) => (line ? escapeLatexCode(line) : "\\mbox{}"));
+  return `\\begin{quote}\\ttfamily\n${lines.join("\\\\\n")}\n\\end{quote}`;
+}
+
+function renderBlocks(blocks: readonly Block[], options: RenderLatexOptions): string {
   return blocks
     .map((block) => {
       switch (block.kind) {
         case "paragraph":
-          return renderInline(block.children);
+          return renderInline(block.children, options);
         case "heading":
-          return `\\${sectionCommand(block.level)}{${renderInline(block.children)}}`;
+          return `\\${sectionCommand(block.level)}{${renderInline(block.children, options)}}`;
         case "list":
-          return renderList(block);
+          return renderList(block, options);
         case "quote":
-          return `\\begin{quote}\n${renderBlocks(block.blocks)}\n\\end{quote}`;
+          return `\\begin{quote}\n${renderBlocks(block.blocks, options)}\n\\end{quote}`;
         case "code":
-          // `verbatim` is literal by definition, so its body is never escaped.
-          return `\\begin{verbatim}\n${block.text}\n\\end{verbatim}`;
+          return renderCodeBlock(block.text);
         case "table":
-          return renderTable(block);
+          return renderTable(block, options);
         case "rule":
           return "\\noindent\\rule{\\linewidth}{0.4pt}";
         case "math":
@@ -227,8 +286,8 @@ function renderBlocks(blocks: readonly Block[]): string {
  * The result is a fragment, not a document: it has no preamble and no
  * `\begin{document}`, because it is pasted into one that already exists.
  */
-export function renderLatex(blocks: readonly Block[]): string {
-  return renderBlocks(blocks).trim();
+export function renderLatex(blocks: readonly Block[], options: RenderLatexOptions = {}): string {
+  return renderBlocks(blocks, options).trim();
 }
 
 /** Exposed for the Node matrix, which folds rendered text back to compare it. */

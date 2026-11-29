@@ -5,7 +5,7 @@
 
 import katex from "katex";
 import type { Align, Block, Inline, PasteTable } from "./ir.ts";
-import { tableRows } from "./ir.ts";
+import { normalizeInline, tableRows } from "./ir.ts";
 
 export function escapeHtml(value: string): string {
   return value
@@ -27,7 +27,8 @@ function mathHtml(tex: string, display: boolean): string {
   }
 }
 
-function renderInline(nodes: readonly Inline[]): string {
+function renderInline(rawNodes: readonly Inline[]): string {
+  const nodes = normalizeInline(rawNodes);
   let out = "";
   for (const node of nodes) {
     switch (node.kind) {

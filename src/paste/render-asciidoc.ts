@@ -2,16 +2,57 @@
 //!
 //! No Asciidoctor and no Tauri import: the Node conversion suite loads this
 //! directly. A block image uses `image::`; an image inside a sentence uses
-//! `image:`. Attribute values escape the two characters that would end or split
+//! `image:`. Attribute values escape the characters that would end or split
 //! the attribute list.
 
 import type { Block, Inline, PasteList, PasteTable } from "./ir.ts";
-import { tableRows } from "./ir.ts";
+import { prepareEmphasisInline, tableRows } from "./ir.ts";
 import { imageSyntaxFor } from "../image-syntax.ts";
 import { renderHtmlFragment } from "./render-html.ts";
 
-function escapeText(value: string): string {
-  return value.replace(/([\\*_`[\]])/g, "\\$1");
+function firstCodePoint(value: string): string {
+  if (!value) return "";
+  const cp = value.codePointAt(0);
+  return cp === undefined ? "" : String.fromCodePoint(cp);
+}
+
+function lastCodePoint(value: string): string {
+  if (!value) return "";
+  const chars = Array.from(value);
+  return chars[chars.length - 1] ?? "";
+}
+
+function nodeVisibleText(node: Inline): string {
+  switch (node.kind) {
+    case "text":
+    case "code":
+      return node.value;
+    case "math":
+      return node.tex;
+    case "break":
+      return "\n";
+    case "image":
+      return node.alt || "image";
+    default:
+      return node.children.map(nodeVisibleText).join("");
+  }
+}
+
+function escapePassthroughBody(value: string): string {
+  return value.replace(/\]/g, "\\]");
+}
+
+function escapeText(value: string, inLinkLabel = false): string {
+  // Attribute references (`{empty}`, `{name}`) expand in AsciiDoc prose unless
+  // escaped with a leading backslash.
+  let out = value.replace(/\{(?=[a-zA-Z0-9_][\w-]*\})/g, "\\{");
+  // Protect inline formatting characters that would pair or collide with
+  // adjacent markup without emitting literal backslashes Asciidoctor keeps.
+  out = out.replace(/[*_`#^~+]+/g, (run) => `pass:[${run}]`);
+  if (inLinkLabel) {
+    out = out.replace(/\]/g, "\\]");
+  }
+  return out;
 }
 
 function escapeAttribute(value: string): string {
@@ -22,52 +63,156 @@ function inlineImage(src: string, alt: string): string {
   return `image:${src}[${escapeAttribute(alt)}]`;
 }
 
-function inline(nodes: readonly Inline[]): string {
+function inlineCode(value: string, prevVisible: string, nextVisible: string): string {
+  const needsPassthrough =
+    /[`*_#^~+{}\\<>'"[\]&]/.test(value) ||
+    /^\s|\s$/.test(value) ||
+    /https?:\/\/|mailto:/i.test(value);
+  const leftOk = !prevVisible || /[\s([{<"'.,;:!?]$/.test(lastCodePoint(prevVisible));
+  const rightOk = !nextVisible || /^[\s)\]}>"'.,;:!?]/.test(firstCodePoint(nextVisible));
+  if (!needsPassthrough && leftOk && rightOk) {
+    return `\`${value}\``;
+  }
+  if (!value.includes("+") && !value.includes("`")) {
+    return leftOk && rightOk ? `\`+${value}+\`` : `\`\`+${value}+\`\``;
+  }
+  return `\`\`pass:c[${escapePassthroughBody(value)}]\`\``;
+}
+
+function isConstrainedLeft(prevVisible: string): boolean {
+  if (!prevVisible) return true;
+  const ch = lastCodePoint(prevVisible);
+  return /^[ \t\r\n\f([{<"']$/.test(ch);
+}
+
+function isConstrainedRight(nextVisible: string): boolean {
+  if (!nextVisible) return true;
+  const ch = firstCodePoint(nextVisible);
+  return /^[ \t\r\n\f)\]}.,;:!?"']$/.test(ch);
+}
+
+function canUseConstrained(
+  innerVisible: string,
+  prevVisible: string,
+  nextVisible: string,
+  inParentEmphasis: boolean,
+): boolean {
+  if (inParentEmphasis) return false;
+  if (!isConstrainedLeft(prevVisible) || !isConstrainedRight(nextVisible)) return false;
+  const first = firstCodePoint(innerVisible);
+  const last = lastCodePoint(innerVisible);
+  if (!first || !last) return false;
+  if (/^\p{White_Space}$/u.test(first) || /^\p{White_Space}$/u.test(last)) return false;
+  // Constrained formatting in Asciidoctor requires ASCII-word or safe
+  // punctuation edges; punctuation-only or non-ASCII edges use unconstrained.
+  if (!/^[A-Za-z0-9]$/.test(first) && !/^[A-Za-z0-9.,;:!?()'"-]$/.test(first)) return false;
+  if (!/^[A-Za-z0-9]$/.test(last) && !/^[A-Za-z0-9.,;:!?()'"-]$/.test(last)) return false;
+  if (/^[.,;:!?()'"-]+$/.test(innerVisible)) return false;
+  return true;
+}
+
+function renderInlineNodes(
+  rawNodes: readonly Inline[],
+  inLinkLabel = false,
+  inParentEmphasis = false,
+): string {
+  const nodes = prepareEmphasisInline(rawNodes);
   let out = "";
-  for (const node of nodes) {
+  for (let index = 0; index < nodes.length; index += 1) {
+    const node = nodes[index];
+    const prevVisible = index > 0 ? nodeVisibleText(nodes[index - 1]) : "";
+    const nextVisible = index + 1 < nodes.length ? nodeVisibleText(nodes[index + 1]) : "";
+
     switch (node.kind) {
       case "text":
-        out += escapeText(node.value);
+        out += escapeText(node.value, inLinkLabel);
         break;
-      case "strong":
-        out += `*${inline(node.children)}*`;
+      case "strong": {
+        const innerVisible = node.children.map(nodeVisibleText).join("");
+        const body = renderInlineNodes(node.children, inLinkLabel, true);
+        if (!body) break;
+        const constrained = canUseConstrained(
+          innerVisible,
+          prevVisible,
+          nextVisible,
+          inParentEmphasis,
+        );
+        out += constrained ? `*${body}*` : `**${body}**`;
         break;
-      case "em":
-        out += `_${inline(node.children)}_`;
+      }
+      case "em": {
+        const innerVisible = node.children.map(nodeVisibleText).join("");
+        const body = renderInlineNodes(node.children, inLinkLabel, true);
+        if (!body) break;
+        const constrained = canUseConstrained(
+          innerVisible,
+          prevVisible,
+          nextVisible,
+          inParentEmphasis,
+        );
+        out += constrained ? `_${body}_` : `__${body}__`;
         break;
-      case "strike":
-        out += `[.line-through]#${inline(node.children)}#`;
+      }
+      case "strike": {
+        const innerVisible = node.children.map(nodeVisibleText).join("");
+        const body = renderInlineNodes(node.children, inLinkLabel, true);
+        if (!body) break;
+        const constrained = canUseConstrained(
+          innerVisible,
+          prevVisible,
+          nextVisible,
+          inParentEmphasis,
+        );
+        out += constrained ? `[.line-through]#${body}#` : `[.line-through]##${body}##`;
         break;
+      }
       case "code":
-        out += `\`${node.value.replace(/`/g, "\\`")}\``;
+        out += inlineCode(node.value, prevVisible, nextVisible);
         break;
       case "link": {
-        const text = inline(node.children);
-        if (node.href.startsWith("#")) out += `<<${node.href.slice(1)},${text}>>`;
-        else if (/^(?:https?:\/\/|mailto:)/i.test(node.href)) out += `${node.href}[${text}]`;
-        else out += `link:${node.href}[${text}]`;
+        const text = renderInlineNodes(node.children, true, false);
+        const safeLabel =
+          text.includes(",") && (text.includes("=") || /\^$/.test(text))
+            ? `"${text.replace(/"/g, '\\"')}"`
+            : text;
+        if (node.href.startsWith("#")) out += `<<${node.href.slice(1)},${safeLabel}>>`;
+        else if (/^(?:https?:\/\/|mailto:)/i.test(node.href)) out += `${node.href}[${safeLabel}]`;
+        else out += `link:${node.href}[${safeLabel}]`;
         break;
       }
       case "image":
         out += inlineImage(node.src, node.alt);
         break;
       case "math":
-        out += `latexmath:[${node.tex}]`;
+        out += `latexmath:[${node.tex.replace(/\]/g, "\\]")}]`;
         break;
       case "break":
         out += " +\n";
         break;
       case "sup":
-        out += `^${inline(node.children)}^`;
+        out += `^${renderInlineNodes(node.children, inLinkLabel, true)}^`;
         break;
       case "sub":
-        out += `~${inline(node.children)}~`;
+        out += `~${renderInlineNodes(node.children, inLinkLabel, true)}~`;
         break;
       default:
         break;
     }
   }
   return out;
+}
+
+function inline(nodes: readonly Inline[]): string {
+  return renderInlineNodes(nodes, false, false);
+}
+
+function listingFence(text: string): string {
+  let length = 4;
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (/^-{4,}$/.test(trimmed)) length = Math.max(length, trimmed.length + 1);
+  }
+  return "-".repeat(length);
 }
 
 function needsHtmlList(list: PasteList, nested = false): boolean {
@@ -180,7 +325,7 @@ function block(node: Block): string {
     case "quote":
       return `____\n${node.blocks.map(block).join("\n\n")}\n____`;
     case "code": {
-      const fence = "----";
+      const fence = listingFence(node.text);
       const language = node.language ? `[source,${node.language}]\n` : "";
       return `${language}${fence}\n${node.text}\n${fence}`;
     }

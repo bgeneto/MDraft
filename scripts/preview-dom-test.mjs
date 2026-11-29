@@ -781,6 +781,48 @@ try {
     notes.rawMapped && notes.rawNote,
   );
 
+  const contextualPaste = await evaluate(`(async()=>{
+    const { planPaste } = await import('/src/paste/index.ts');
+    const cases = [
+      ['gmail', '<ul><li><b>Action: </b>Review</li></ul>', 'Action: Review', ['Action:']],
+      ['punctuation', '<p><b>Action:</b>Review</p>', 'Action:Review', ['Action:']],
+      ['adjacent', '<p><b>north</b><b>star</b></p>', 'northstar', ['northstar']],
+      ['preWrap', "<div style='white-space: pre-wrap'>One  two\\nThree</div>", 'One  two\\nThree', []],
+      ['literalRule', '<p>---</p>', '---', []],
+      ['literalOrdered', '<p>7) Literal</p>', '7) Literal', []],
+      ['codePipe', '<table><tr><th>A</th><th>B</th></tr><tr><td><code>x|y</code></td><td>q</td></tr></table>', 'x|y', []],
+    ];
+    const results = [];
+    for (const [id, fragment, expectedText, expectedStrong] of cases) {
+      const result = await planPaste({ html: fragment, text: null, markdown: null }, 'markdown');
+      const host = document.createElement('section');
+      document.body.replaceChildren(host);
+      host.innerHTML = window.previewTest.renderPreview(result?.text ?? '', {
+        baseDir: null,
+        math: false,
+        mermaid: false,
+        widgets: false,
+      }).html;
+      const actual = id === 'codePipe' ? host.querySelector('code')?.textContent : host.innerText.trim();
+      const strong = [...host.querySelectorAll('strong')].map((n) => n.textContent.trim());
+      results.push({
+        id,
+        pass: actual === expectedText && JSON.stringify(strong) === JSON.stringify(expectedStrong),
+        actual,
+        strong,
+        out: result?.text ?? null,
+      });
+    }
+    return results;
+  })()`);
+  for (const row of contextualPaste) {
+    check(
+      `rich paste contextual DOM (${row.id})`,
+      row.pass,
+      JSON.stringify({ actual: row.actual, strong: row.strong, out: row.out }),
+    );
+  }
+
   // A separate page creates a fresh channel so the constructor failure really
   // exercises the synchronous fallback rather than an already-running worker.
   await navigate();
