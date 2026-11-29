@@ -24,7 +24,7 @@ import { readLatex } from "./read-latex.ts";
 import { renderMarkdown } from "./render-markdown.ts";
 import { renderTypst } from "./render-typst.ts";
 import { renderAsciidoc } from "./render-asciidoc.ts";
-import { renderLatex } from "./render-latex.ts";
+import { detectLatexPackages, renderLatex } from "./render-latex.ts";
 import { escapeHtml, renderHtmlFragment } from "./render-html.ts";
 import { clipboardPlainText, sanitizeHtmlFragment } from "./html-fragment.ts";
 import { escapeMarkdownCurrency } from "../math-delimiters.ts";
@@ -52,6 +52,10 @@ export interface PasteOptions {
   maxRemote?: number;
   /** Total images resolved per paste. */
   maxImages?: number;
+  /** Characters immediately surrounding an inline insertion in the editor. */
+  context?: { before?: string; after?: string };
+  /** Destination document text, used e.g. to inspect loaded LaTeX packages. */
+  documentText?: string;
 }
 
 export interface PasteResult {
@@ -365,11 +369,27 @@ export async function planPaste(
     blocks = trimBlocks(blocks);
 
     let text: string;
-    if (destination === "markdown") text = renderMarkdown(blocks);
-    else if (destination === "typst") text = renderTypst(blocks);
-    else if (destination === "asciidoc") text = renderAsciidoc(blocks);
-    else if (destination === "latex") text = renderLatex(blocks);
-    else text = renderHtmlFragment(blocks);
+    if (destination === "markdown") {
+      text = renderMarkdown(blocks, { context: options.context });
+    } else if (destination === "typst") {
+      text = renderTypst(blocks);
+    } else if (destination === "asciidoc") {
+      text = renderAsciidoc(blocks);
+    } else if (destination === "latex") {
+      const packages = options.documentText ? detectLatexPackages(options.documentText) : undefined;
+      const reported = new Set<string>();
+      text = renderLatex(blocks, {
+        packages,
+        report: (note) => {
+          if (!reported.has(note)) {
+            reported.add(note);
+            notices.push(note);
+          }
+        },
+      });
+    } else {
+      text = renderHtmlFragment(blocks);
+    }
 
     if (!text.trim()) {
       // The reader keeps nothing of `<link>`, `<meta>` or a `<style>` block.

@@ -1,7 +1,7 @@
 //! Intermediate representation → Typst markup.
 
 import type { Align, Block, Inline, PasteList, PasteTable } from "./ir.ts";
-import { listNumbers, tableRows } from "./ir.ts";
+import { listNumbers, prepareEmphasisInline, tableRows } from "./ir.ts";
 import { texToTypstMath } from "./math.ts";
 import { typstString } from "../image-syntax.ts";
 
@@ -9,14 +9,13 @@ function escapeText(value: string): string {
   return value
     .replace(/\\/g, "\\\\")
     .replace(/([#*_$@<>~`[\]])/g, "\\$1")
-    .replace(/^(\s*)([-+/=])/gm, "$1\\$2");
+    .replace(/^(\s*)([-+/=])/gm, "$1\\$2")
+    .replace(/^(\s*\d+)\./gm, "$1\\.");
 }
 
 function rawSpan(value: string): string {
-  let ticks = 1;
-  for (const match of value.matchAll(/`+/g)) ticks = Math.max(ticks, match[0].length + 1);
-  const fence = "`".repeat(ticks);
-  return `${fence}${value}${fence}`;
+  if (!value.includes("`")) return `\`${value}\``;
+  return `#raw("${typstString(value)}")`;
 }
 
 function codeFence(value: string): string {
@@ -25,21 +24,99 @@ function codeFence(value: string): string {
   return "`".repeat(ticks);
 }
 
-function renderInline(nodes: readonly Inline[], inTable = false): string {
+function firstCodePoint(value: string): string {
+  if (!value) return "";
+  const cp = value.codePointAt(0);
+  return cp === undefined ? "" : String.fromCodePoint(cp);
+}
+
+function lastCodePoint(value: string): string {
+  if (!value) return "";
+  const chars = Array.from(value);
+  return chars[chars.length - 1] ?? "";
+}
+
+function nodeVisibleText(node: Inline): string {
+  switch (node.kind) {
+    case "text":
+    case "code":
+      return node.value;
+    case "math":
+      return node.tex;
+    case "break":
+      return "\n";
+    case "image":
+      return node.alt || "image";
+    default:
+      return node.children.map(nodeVisibleText).join("");
+  }
+}
+
+function canUseDelimiter(
+  delimiter: "*" | "_",
+  innerVisible: string,
+  prevVisible: string,
+  nextVisible: string,
+  prevDelimiter: string | null,
+  nextDelimiter: string | null,
+): boolean {
+  if (prevDelimiter === delimiter || nextDelimiter === delimiter) return false;
+  const first = firstCodePoint(innerVisible);
+  const last = lastCodePoint(innerVisible);
+  if (!first || !last) return false;
+  if (/^\p{White_Space}$/u.test(first) || /^\p{White_Space}$/u.test(last)) return false;
+  if (first === delimiter || last === delimiter) return false;
+  // Typst's `*...*` and `_..._` syntax fails intraword and next to many
+  // punctuation neighbors. Fall back to `#strong[...]` / `#emph[...]` unless
+  // both sides are clean boundaries.
+  const leftOk = !prevVisible || /^[\p{White_Space}([{<"']$/u.test(lastCodePoint(prevVisible));
+  const rightOk =
+    !nextVisible || /^[\p{White_Space})\]}.,;:!?"']$/u.test(firstCodePoint(nextVisible));
+  return leftOk && rightOk;
+}
+
+function renderInline(rawNodes: readonly Inline[], inTable = false): string {
+  const nodes = prepareEmphasisInline(rawNodes);
   let out = "";
-  for (const node of nodes) {
+  let prevDelimiter: string | null = null;
+  for (let index = 0; index < nodes.length; index += 1) {
+    const node = nodes[index];
+    const prevVisible = index > 0 ? nodeVisibleText(nodes[index - 1]) : "";
+    const nextNode = index + 1 < nodes.length ? nodes[index + 1] : null;
+    const nextVisible = nextNode ? nodeVisibleText(nextNode) : "";
+    const nextDelimiter = nextNode?.kind === "strong" ? "*" : nextNode?.kind === "em" ? "_" : null;
+    let endedDelimiter: string | null = null;
+
     switch (node.kind) {
       case "text":
         out += escapeText(node.value);
         break;
       case "strong": {
+        const innerVisible = node.children.map(nodeVisibleText).join("");
         const body = renderInline(node.children, inTable);
-        out += body ? `*${body}*` : "";
+        if (!body) break;
+        if (
+          canUseDelimiter("*", innerVisible, prevVisible, nextVisible, prevDelimiter, nextDelimiter)
+        ) {
+          out += `*${body}*`;
+          endedDelimiter = "*";
+        } else {
+          out += `#strong[${body}]`;
+        }
         break;
       }
       case "em": {
+        const innerVisible = node.children.map(nodeVisibleText).join("");
         const body = renderInline(node.children, inTable);
-        out += body ? `_${body}_` : "";
+        if (!body) break;
+        if (
+          canUseDelimiter("_", innerVisible, prevVisible, nextVisible, prevDelimiter, nextDelimiter)
+        ) {
+          out += `_${body}_`;
+          endedDelimiter = "_";
+        } else {
+          out += `#emph[${body}]`;
+        }
         break;
       }
       case "strike": {
@@ -83,6 +160,7 @@ function renderInline(nodes: readonly Inline[], inTable = false): string {
         break;
       }
     }
+    prevDelimiter = endedDelimiter;
   }
   return out;
 }
@@ -102,6 +180,17 @@ function renderList(block: PasteList): string {
     // Typst rejects negative enum counters. Keep the labels visible in both
     // the paged and HTML renderers.
     return bodies.map((body, index) => `#block[#text("${numbers[index]}.") ${body}]`).join("\n");
+  }
+  if (
+    block.ordered &&
+    !block.reversed &&
+    (block.start ?? 1) > 1 &&
+    !block.items.some((item) => item.value !== undefined) &&
+    bodies.every((body) => body !== "")
+  ) {
+    // Typst's `#enum(start: n, ...)` sets the HTML `<ol start="n">` attribute
+    // as well as the paged start counter, whereas `9. Nine` drops `start` in HTML.
+    return `#enum(start: ${block.start}, ${bodies.map((body) => `[${body}]`).join(", ")})`;
   }
   if (bodies.some((body) => !body)) {
     const items = bodies.map((body, index) =>

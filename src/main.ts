@@ -14421,15 +14421,31 @@ interface PasteOwner {
   path: string | null;
   directory: string | null;
   language: api.DocumentLanguage;
+  documentText: string;
+  context?: { before?: string; after?: string };
 }
 
 function capturePasteOwner(): PasteOwner {
+  const state = editor?.view?.state;
+  const ranges = state?.selection?.ranges;
+  let context: { before?: string; after?: string } | undefined;
+  if (state && ranges && ranges.length === 1) {
+    const { from, to } = ranges[0];
+    const lineStart = state.doc.lineAt(from).from;
+    const lineEnd = state.doc.lineAt(to).to;
+    context = {
+      before: from > lineStart ? state.sliceDoc(Math.max(lineStart, from - 2), from) : "",
+      after: to < lineEnd ? state.sliceDoc(to, Math.min(lineEnd, to + 2)) : "",
+    };
+  }
   return {
     session: doc,
     incarnation: doc.incarnation,
     path: doc.path,
     directory: doc.directory,
     language: doc.language,
+    documentText: editor?.getDoc?.() ?? "",
+    context,
   };
 }
 
@@ -14640,6 +14656,8 @@ async function applyRichPaste(
   const result = await planPaste(payload, destination.language, {
     resolveImage: (image, report) =>
       resolveRichImage(image, destination.language, report, owner, assets),
+    context: owner.context,
+    documentText: owner.documentText,
   });
   if (!result) return;
   const insertion: PasteInsertion =
