@@ -86,14 +86,27 @@ export function isBlockFragment(blocks: readonly Block[]): boolean {
   return only.children.some((node) => node.kind === "image");
 }
 
-export function trimBlocks(blocks: Block[]): Block[] {
-  const out: Block[] = [];
-  for (const block of blocks) {
-    if (block.kind === "paragraph" && inlineText(block.children).trim() === "") {
-      if (block.children.some((node) => node.kind === "image")) out.push(block);
-      continue;
+function hasParagraphContent(nodes: readonly Inline[]): boolean {
+  return nodes.some((node) => {
+    switch (node.kind) {
+      case "text":
+      case "code":
+        return node.value.trim() !== "";
+      case "math":
+        return node.tex.trim() !== "";
+      case "break":
+        return false;
+      case "image":
+        // An image is content even without alt text, including inside a link.
+        return true;
+      default:
+        return hasParagraphContent(node.children);
     }
-    out.push(block);
-  }
-  return out;
+  });
+}
+
+export function trimBlocks(blocks: Block[]): Block[] {
+  return blocks.filter(
+    (block) => block.kind !== "paragraph" || hasParagraphContent(block.children),
+  );
 }

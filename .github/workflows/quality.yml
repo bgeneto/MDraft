@@ -49,10 +49,8 @@ jobs:
 
   safety:
     name: App-free safety
-    # The P0, session, preview and AsciiDoc suites import the TypeScript modules
-    # directly and rely on Node's type stripping; they need no build and no
-    # application. Node 24 matches the version the suites are developed and
-    # documented against.
+    # These suites import TypeScript modules directly using Node's type stripping.
+    # They run without a build or an application. Use Node 24 as documented.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -72,6 +70,9 @@ jobs:
 
       - name: P0 data safety
         run: npm run p0:unit
+
+      - name: Rich paste conversion
+        run: npm run paste:convert
 
       - name: Session store
         run: npm run test:sessions
