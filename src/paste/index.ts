@@ -18,7 +18,7 @@ import { renderMarkdown } from "./render-markdown.ts";
 import { renderTypst } from "./render-typst.ts";
 import { renderAsciidoc } from "./render-asciidoc.ts";
 import { renderLatex } from "./render-latex.ts";
-import { renderHtmlFragment } from "./render-html.ts";
+import { escapeHtml, renderHtmlFragment } from "./render-html.ts";
 import { sanitizeHtmlFragment } from "./html-fragment.ts";
 import { escapeMarkdownCurrency } from "../math-delimiters.ts";
 
@@ -94,15 +94,32 @@ function collectImages(blocks: readonly Block[], out: Inline[] = []): Inline[] {
   return out;
 }
 
-function countNodes(blocks: readonly Block[]): number {
-  let count = blocks.length;
-  for (const block of blocks) {
-    if (block.kind === "paragraph" || block.kind === "heading") count += block.children.length;
-    else if (block.kind === "quote") count += countNodes(block.blocks);
-    else if (block.kind === "list")
-      for (const item of block.items) count += countNodes(item.blocks);
+function exceedsNodeLimit(blocks: readonly Block[]): boolean {
+  let remaining = MAX_NODES;
+  const pending: Array<Block | Inline> = [];
+  const enqueue = (nodes: readonly (Block | Inline)[], containers = 0): boolean => {
+    remaining -= nodes.length + containers;
+    if (remaining < 0) return false;
+    pending.push(...nodes);
+    return true;
+  };
+  const enqueueRow = (row: readonly Inline[][]): boolean => {
+    // Count rows and cells even when the cells contain no inline nodes.
+    remaining -= 1 + row.length;
+    return remaining >= 0 && row.every((cell) => enqueue(cell));
+  };
+
+  if (!enqueue(blocks)) return true;
+  for (let node = pending.pop(); node; node = pending.pop()) {
+    if ("children" in node && !enqueue(node.children)) return true;
+    if (node.kind === "quote" && !enqueue(node.blocks)) return true;
+    if (node.kind === "list" && !node.items.every((item) => enqueue(item.blocks, 1))) return true;
+    if (node.kind === "table") {
+      if (node.header && !enqueueRow(node.header)) return true;
+      if (!node.rows.every(enqueueRow)) return true;
+    }
   }
-  return count;
+  return false;
 }
 
 async function mapLimit<T, R>(
@@ -188,10 +205,16 @@ function plainBlock(text: string): boolean {
   );
 }
 
-function fallbackText(payload: ClipboardPayload): string {
-  if (payload.text) return payload.text;
-  if (payload.html) return htmlToText(payload.html);
-  return payload.markdown ?? "";
+function usableText(text: string | null): string {
+  return text?.trim() ? text : "";
+}
+
+function fallbackText(payload: ClipboardPayload, destination: DocumentLanguage): string {
+  const text =
+    usableText(payload.text) ||
+    (payload.html ? htmlToText(payload.html) : "") ||
+    usableText(payload.markdown);
+  return destination === "html" ? escapeHtml(text) : text;
 }
 
 function sourceText(payload: ClipboardPayload, source: SourceFormat): string {
@@ -214,8 +237,7 @@ function literalFor(destination: DocumentLanguage, text: string): string {
 /**
  * Convert a clipboard payload for `destination`.
  *
- * Returns null only when the clipboard has no text at all. Any other failure is
- * reported as a plain-text result, so a paste never loses the user's content.
+ * A failed conversion can fall back to usable text from the clipboard.
  */
 export async function planPaste(
   payload: ClipboardPayload,
@@ -275,7 +297,7 @@ export async function planPaste(
   if (tooLarge) {
     notices.push("The clipboard was too large to convert; pasted it as plain text.");
     return {
-      text: fallbackText(payload),
+      text: fallbackText(payload, destination),
       block: false,
       source,
       converted: false,
@@ -286,6 +308,13 @@ export async function planPaste(
   try {
     if (source === "html" && destination === "html") {
       const html = await sanitizeHtmlFragment(raw);
+      if (!html) {
+        // Use a separate clipboard flavour. Extracting text from the original
+        // HTML here could restore content the sanitizer deliberately discarded.
+        const alternate = usableText(payload.text) || usableText(payload.markdown);
+        if (alternate) notices.push("The clipboard had no usable HTML; pasted it as plain text.");
+        return { text: escapeHtml(alternate), block: false, source, converted: false, notices };
+      }
       return {
         text: html,
         block: /<(?:p|div|h[1-6]|ul|ol|li|table|thead|tbody|tr|blockquote|pre|hr|figure)\b/i.test(
@@ -304,10 +333,10 @@ export async function planPaste(
     else if (source === "latex") blocks = readLatex(raw);
     else blocks = await readTypst(raw);
 
-    if (countNodes(blocks) > MAX_NODES) {
+    if (exceedsNodeLimit(blocks)) {
       notices.push("The pasted fragment was too complex to convert; pasted it as plain text.");
       return {
-        text: fallbackText(payload),
+        text: fallbackText(payload, destination),
         block: false,
         source,
         converted: false,
@@ -333,7 +362,7 @@ export async function planPaste(
       const fallback =
         choice.fromText && payload.text
           ? literalFor(destination, payload.text)
-          : fallbackText(payload);
+          : fallbackText(payload, destination);
       if (!fallback.trim()) return null;
       return { text: fallback, block: plainBlock(fallback), source, converted: false, notices };
     }
@@ -348,7 +377,7 @@ export async function planPaste(
     console.warn(`[paste] conversion failed: ${String(error)}`);
     notices.push("The clipboard could not be converted; pasted it as plain text.");
     return {
-      text: fallbackText(payload),
+      text: fallbackText(payload, destination),
       block: false,
       source,
       converted: false,

@@ -504,6 +504,14 @@ console.log("\n=== markup source on the clipboard ===");
     codeBlock?.text,
   );
 
+  const htmlSource = "  <p>Source</p>\r\n\r\n";
+  const native = await planPaste(payload("<div>Decorated source</div>", htmlSource), "html");
+  check(
+    native?.source === "html" && !native.converted && native.text === htmlSource,
+    "native HTML keeps its spaces and CRLF even when HTML highlighting is available",
+    JSON.stringify(native?.text),
+  );
+
   // The destination decides the intent: the same clipboard that is left alone
   // in an HTML document is *converted* into Markdown. The HTML representation
   // is a placeholder here on purpose — using it instead of the text would give
@@ -929,6 +937,35 @@ console.log("\n=== sanitation and safety ===");
   check(!/script/i.test(text) && !/onclick/i.test(text), "scripts and handlers removed", text);
   check(!/javascript:/i.test(text), "javascript URL removed");
   check(text.includes("Hello"), "text survives");
+
+  const alternate = await planPaste(
+    payload("<button>Open menu</button>", "Use <sample> & keep it."),
+    "html",
+  );
+  check(
+    alternate?.source === "html" &&
+      !alternate.converted &&
+      !alternate.block &&
+      alternate.text === "Use &lt;sample&gt; &amp; keep it." &&
+      alternate.notices.length === 1,
+    "empty sanitized HTML uses the plain representation as literal HTML text",
+    JSON.stringify(alternate),
+  );
+
+  const discarded = "<template><p>Template text</p></template>";
+  const markdown = await planPaste(payload(discarded, " \r\n", "Use **example**."), "html");
+  check(
+    markdown?.text === "Use **example**." && !markdown.converted,
+    "empty sanitized HTML can also use an explicit Markdown alternative as literal text",
+    JSON.stringify(markdown),
+  );
+
+  const empty = await planPaste(payload(discarded, " \r\n"), "html");
+  check(
+    empty?.text === "" && empty.notices.length === 0,
+    "discarded elements stay discarded when the clipboard has no usable text alternative",
+    JSON.stringify(empty),
+  );
 }
 
 console.log("\n=== images and math ===");
@@ -977,6 +1014,35 @@ console.log("\n=== images and math ===");
     result?.text.includes('#image("./assets/shot.png", alt: "shot")'),
     "resolved image path",
     result?.text ?? "",
+  );
+
+  const requests = [];
+  const linked = await planPaste(
+    payload('<p><a href="/full"><img src="https://example.test/thumb.png" alt=""></a></p>'),
+    "markdown",
+    {
+      resolveImage: async ({ src, alt }) => {
+        requests.push({ src, alt });
+        return { src: "./assets/thumb.png", alt };
+      },
+    },
+  );
+  const linkedToken = marked.lexer(linked?.text ?? "")[0]?.tokens?.[0];
+  const thumbnail = linkedToken?.tokens?.[0];
+  check(
+    linked?.converted &&
+      linkedToken?.type === "link" &&
+      linkedToken.href === "/full" &&
+      thumbnail?.type === "image" &&
+      thumbnail.href === "./assets/thumb.png" &&
+      thumbnail.text === "",
+    "a linked image without alt text survives as a clickable image",
+    JSON.stringify(linked),
+  );
+  check(
+    requests.length === 1 && requests[0].src === "https://example.test/thumb.png",
+    "a linked image without alt text reaches the image resolver",
+    JSON.stringify(requests),
   );
 
   const math = await planPaste(
@@ -1053,6 +1119,90 @@ console.log("\n=== fallbacks ===");
     result?.notices.some((notice) => notice.includes("too large")),
     "the oversized fallback is announced",
     JSON.stringify(result?.notices),
+  );
+
+  const hugeHtmlText = "a".repeat(2_000_000) + " End.";
+  const fromHtml = await planPaste(payload("<p>" + hugeHtmlText + "</p>", " \r\n\t"), "markdown");
+  check(
+    fromHtml?.text === hugeHtmlText && !fromHtml.converted && fromHtml.notices.length === 1,
+    "blank plain text does not hide the usable text of an oversized HTML fragment",
+    JSON.stringify({ length: fromHtml?.text.length, notices: fromHtml?.notices }),
+  );
+
+  const escapedHtmlFallback = await planPaste(
+    payload('<p title="' + "a".repeat(2_000_000) + '">&lt;sample&gt; &amp; text</p>', " "),
+    "html",
+  );
+  check(
+    escapedHtmlFallback?.text === "&lt;sample&gt; &amp; text" && !escapedHtmlFallback.converted,
+    "oversized HTML fallback text stays literal in an HTML destination",
+    JSON.stringify(escapedHtmlFallback),
+  );
+
+  const markdownFallback = await planPaste(
+    payload("<style>p { color: red }</style>", " \t", "**Markdown alternative**"),
+    "markdown",
+  );
+  check(
+    markdownFallback?.text === "**Markdown alternative**" && !markdownFallback.converted,
+    "empty HTML extraction still lets a usable Markdown alternative through",
+    JSON.stringify(markdownFallback),
+  );
+}
+
+console.log("\n=== conversion budget ===");
+{
+  const img = '<img src="https://example.test/budget.png" alt="Budget">';
+  const alternate = "  Clipboard alternative.\r\n";
+  const row = "<tr>" + "<td>A</td>".repeat(100) + "</tr>";
+  const tooComplex = [
+    [
+      "nested inline nodes",
+      "<blockquote><ul><li><strong>" +
+        "<em>x</em>".repeat(10_001) +
+        "</strong></li></ul></blockquote>",
+    ],
+    ["table cell contents", "<table>" + row.repeat(105) + "</table>"],
+    ["empty table slots", "<table><tr>" + "<th></th>".repeat(20_000) + "</tr></table>"],
+  ];
+  let resolvedImages = 0;
+  const options = {
+    resolveImage: async () => {
+      resolvedImages += 1;
+      return { src: "./assets/budget.png", alt: "Budget" };
+    },
+  };
+  for (const [label, html] of tooComplex) {
+    const before = resolvedImages;
+    const result = await planPaste(
+      payload(html + "<p>" + img + "</p>", alternate),
+      "markdown",
+      options,
+    );
+    check(
+      result?.text === alternate &&
+        !result.converted &&
+        result.notices.some((notice) => notice.includes("too complex")),
+      "the node budget counts " + label,
+      JSON.stringify({ converted: result?.converted, notices: result?.notices }),
+    );
+    check(resolvedImages === before, "an oversized fragment skips image resolution for " + label);
+  }
+
+  // One paragraph, 9,999 wrappers and their text nodes, and one image.
+  const beforeLimit = resolvedImages;
+  const atLimit = await planPaste(
+    payload("<p>" + "<strong>x</strong>".repeat(9_999) + img + "</p>", alternate),
+    "markdown",
+    options,
+  );
+  check(
+    atLimit?.converted &&
+      atLimit.notices.length === 0 &&
+      atLimit.text.endsWith("![Budget](./assets/budget.png)") &&
+      resolvedImages === beforeLimit + 1,
+    "20,000 nodes are accepted and their image is resolved",
+    JSON.stringify({ converted: atLimit?.converted, notices: atLimit?.notices, resolvedImages }),
   );
 }
 
