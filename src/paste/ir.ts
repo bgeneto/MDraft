@@ -6,6 +6,9 @@
 
 export type Align = "left" | "center" | "right" | null;
 
+export const MAX_PASTE_NODES = 20_000;
+export class PasteComplexityError extends Error {}
+
 export type Inline =
   | { kind: "text"; value: string }
   | { kind: "strong"; children: Inline[] }
@@ -28,14 +31,31 @@ export type Inline =
 
 export interface ListItem {
   blocks: Block[];
+  /** An explicit HTML list counter, including jumps and zero. */
+  value?: number;
   /** GFM task state, when the source carried one. */
   task?: "done" | "todo";
+}
+
+export interface TableCellPlacement {
+  column: number;
+  colspan: number;
+  rowspan: number;
+  header: boolean;
+  scope?: "row" | "col" | "rowgroup" | "colgroup";
+  align: Align;
+}
+
+export interface TableRowLayout {
+  section: "thead" | "tbody" | "tfoot";
+  group: number;
+  cells: TableCellPlacement[];
 }
 
 export type Block =
   | { kind: "paragraph"; children: Inline[] }
   | { kind: "heading"; level: number; children: Inline[] }
-  | { kind: "list"; ordered: boolean; start?: number; items: ListItem[] }
+  | { kind: "list"; ordered: boolean; start?: number; reversed?: boolean; items: ListItem[] }
   | { kind: "quote"; blocks: Block[] }
   | { kind: "code"; language: string | null; text: string }
   | {
@@ -43,12 +63,31 @@ export type Block =
       align: Align[];
       header: Inline[][] | null;
       rows: Inline[][][];
+      caption?: Inline[];
+      /** Physical HTML cells for writers that support spans and row groups. */
+      layout?: TableRowLayout[];
     }
   | { kind: "rule" }
   | { kind: "math"; tex: string };
 
 export interface Fragment {
   blocks: Block[];
+}
+
+export type PasteList = Extract<Block, { kind: "list" }>;
+export type PasteTable = Extract<Block, { kind: "table" }>;
+
+export function listNumbers(list: PasteList): number[] {
+  let number = list.start ?? (list.reversed ? list.items.length : 1);
+  return list.items.map((item) => {
+    const value = item.value ?? number;
+    number = value + (list.reversed ? -1 : 1);
+    return value;
+  });
+}
+
+export function tableRows(table: PasteTable): Inline[][][] {
+  return table.header ? [table.header, ...table.rows] : table.rows;
 }
 
 /** Plain text of an inline sequence, for titles, table cells and tests. */

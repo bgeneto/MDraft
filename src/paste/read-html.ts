@@ -4,8 +4,16 @@
 //! already pays for the same parser when an HTML document is opened. The tree is
 //! inert — nothing here creates a DOM or executes markup.
 
-import type { Align, Block, Inline, ListItem } from "./ir.ts";
-import { trimBlocks } from "./ir.ts";
+import type { Align, Block, Inline, ListItem, TableRowLayout } from "./ir.ts";
+import { MAX_PASTE_NODES, PasteComplexityError, trimBlocks } from "./ir.ts";
+import {
+  clipboardAttribute as attr,
+  clipboardHidden as hidden,
+  clipboardHtmlTextSource,
+  clipboardUrl,
+  clipboardVisibility,
+  parseClipboardHtml,
+} from "./html-fragment.ts";
 import { analyzeMath } from "../math-delimiters.ts";
 
 type AnyNode = any;
@@ -83,13 +91,6 @@ function children(node: AnyNode): AnyNode[] {
   return Array.isArray(node?.childNodes) ? node.childNodes : [];
 }
 
-function attr(node: AnyNode, key: string): string | null {
-  for (const entry of node?.attrs ?? []) {
-    if (entry.name.toLowerCase() === key) return entry.value;
-  }
-  return null;
-}
-
 function hasAttr(node: AnyNode, key: string): boolean {
   return attr(node, key) !== null;
 }
@@ -104,16 +105,11 @@ function descend(node: AnyNode, wanted: string): AnyNode | null {
 }
 
 function textContent(node: AnyNode): string {
+  if (hidden(node)) return "";
   if (name(node) === "#text") return String(node.value ?? "");
   let out = "";
   for (const child of children(node)) out += textContent(child);
   return out;
-}
-
-function hidden(node: AnyNode): boolean {
-  if (hasAttr(node, "hidden")) return true;
-  const style = (attr(node, "style") ?? "").toLowerCase();
-  return /display\s*:\s*none/.test(style) || /visibility\s*:\s*hidden/.test(style);
 }
 
 function cleanText(value: string): string {
@@ -355,15 +351,6 @@ function styleFlags(node: AnyNode): {
   };
 }
 
-function safeHref(value: string | null): string | null {
-  if (!value) return null;
-  const href = value.trim();
-  if (!href) return null;
-  if (/^(?:javascript|vbscript|data):/i.test(href)) return null;
-  if (/^(?:https?:|mailto:|tel:|#|\/|\.\/|\.\.\/|[a-z0-9_-]+\/)/i.test(href)) return href;
-  return href;
-}
-
 function annotateMath(node: AnyNode): { tex: string | null; display: boolean } {
   const annotation = descend(node, "annotation");
   const encoding = annotation ? (attr(annotation, "encoding") ?? "") : "";
@@ -407,8 +394,9 @@ function imageNode(node: AnyNode, ctx: Context): Inline[] {
     attr(node, "data-src") ??
     attr(node, "data-original") ??
     largestSrcset(attr(node, "srcset"));
-  if (!raw || /^cid:/i.test(raw)) return [];
-  if (/^data:/i.test(raw) && raw.length > 4_000_000) return [];
+  const src = clipboardUrl(raw, ctx.base, true);
+  if (!src || /^cid:/i.test(src)) return [];
+  if (/^data:/i.test(src) && src.length > 4_000_000) return [];
   const width = Number.parseFloat(attr(node, "width") ?? "");
   const height = Number.parseFloat(attr(node, "height") ?? "");
   if (
@@ -416,14 +404,6 @@ function imageNode(node: AnyNode, ctx: Context): Inline[] {
     (Number.isFinite(height) && height > 0 && height <= 2)
   ) {
     return [];
-  }
-  let src = raw.trim();
-  if (ctx.base && !/^[a-z][a-z0-9+.-]*:/i.test(src) && !src.startsWith("//")) {
-    try {
-      src = new URL(src, ctx.base).href;
-    } catch {
-      /* keep the original reference */
-    }
   }
   return [
     {
@@ -463,12 +443,10 @@ function convertInline(node: AnyNode, ctx: Context): Inline[] {
     const value = textContent(node).replace(/\u00a0/g, " ");
     return value ? [{ kind: "code", value }] : [];
   }
-  if (tag === "img") return imageNode(node, ctx);
-
   const kids = joinText(children(node).flatMap((child) => convertInline(child, ctx)));
   const flags = styleFlags(node);
   if (tag === "a") {
-    const href = safeHref(attr(node, "href"));
+    const href = clipboardUrl(attr(node, "href"), ctx.base);
     if (href && hasVisible(kids)) {
       return [{ kind: "link", href, title: attr(node, "title") ?? undefined, children: kids }];
     }
@@ -513,85 +491,161 @@ function alignOf(node: AnyNode): Align {
   return null;
 }
 
-function tableBlock(node: AnyNode, ctx: Context): Block[] {
-  const rows: AnyNode[] = [];
-  const collect = (current: AnyNode) => {
-    if (name(current) === "tr") rows.push(current);
-    else for (const child of children(current)) collect(child);
-  };
-  collect(node);
-  if (rows.length === 0) return [];
+function tableCellContent(nodes: AnyNode[], ctx: Context): Inline[] {
+  const result: Inline[] = [];
+  let afterBlock = false;
+  for (const node of nodes) {
+    if (hidden(node)) continue;
+    const block = BLOCK_NAMES.has(name(node));
+    const content = block ? tableCellContent(children(node), ctx) : convertInline(node, ctx);
+    if (!hasVisible(content) && (block || afterBlock)) continue;
+    if (result.length > 0 && (block || afterBlock)) result.push({ kind: "break" });
+    result.push(...content);
+    afterBlock = block;
+  }
+  return trimFlow(result);
+}
 
-  const headerCells = children(rows[0]).filter((cell) => name(cell) === "th");
-  const hasHeader = headerCells.length > 0;
+function tableBlock(node: AnyNode, ctx: Context): Block[] {
+  const sections = children(node).filter(
+    (child) =>
+      /^(?:thead|tbody|tfoot)$/.test(name(child)) && clipboardVisibility(child) !== "collapsed",
+  );
+  const groups = [
+    ...sections.filter((child) => name(child) !== "tfoot"),
+    ...sections.filter((child) => name(child) === "tfoot"),
+  ].map((section) => ({
+    section: name(section) as TableRowLayout["section"],
+    blank: hidden(section),
+    rows: children(section).filter(
+      (child) => name(child) === "tr" && clipboardVisibility(child) !== "collapsed",
+    ),
+  }));
+  const rowCount = groups.reduce((count, group) => count + group.rows.length, 0);
+  const caption = children(node).find((child) => name(child) === "caption" && !hidden(child));
+  const title = caption ? tableCellContent(children(caption), ctx) : [];
+  if (rowCount === 0) return title.length ? [{ kind: "paragraph", children: title }] : [];
+  if (rowCount > MAX_PASTE_NODES) throw new PasteComplexityError();
+
+  let columns = 0;
   const aligns: Align[] = [];
   const converted: Inline[][][] = [];
-  const pendingRowspan: Array<{ column: number; remaining: number }> = [];
+  const layout: TableRowLayout[] = [];
 
-  rows.forEach((row, rowIndex) => {
-    const cells = children(row).filter((cell) => name(cell) === "td" || name(cell) === "th");
-    const line: Inline[][] = [];
-    for (const span of pendingRowspan) {
-      if (span.remaining > 0 && span.column === line.length) {
-        line.push([]);
-        span.remaining -= 1;
+  for (const [group, { section, rows, blank }] of groups.entries()) {
+    const occupiedUntil: number[] = [];
+    for (const [rowIndex, row] of rows.entries()) {
+      const cells = children(row).filter(
+        (cell) => /^(?:td|th)$/.test(name(cell)) && clipboardVisibility(cell) !== "collapsed",
+      );
+      const emptyRow = blank || hidden(row);
+      const line: Inline[][] = [];
+      const physical: TableRowLayout["cells"] = [];
+      let column = 0;
+      for (const cell of cells) {
+        while ((occupiedUntil[column] ?? 0) > rowIndex) column += 1;
+        const colspan = Math.max(
+          1,
+          Math.min(1_000, Number.parseInt(attr(cell, "colspan") ?? "", 10) || 1),
+        );
+        const requestedRows = Number.parseInt(attr(cell, "rowspan") ?? "", 10);
+        const rowspan =
+          requestedRows === 0
+            ? rows.length - rowIndex
+            : Math.max(1, Math.min(65_534, requestedRows || 1, rows.length - rowIndex));
+        const end = column + colspan;
+        columns = Math.max(columns, end);
+        // Writers can need a rectangular grid even when the source has few
+        // physical cells. Limit the expansion before materializing the slots.
+        if (columns * rowCount > MAX_PASTE_NODES) throw new PasteComplexityError();
+        for (let slot = column; slot < end; slot += 1) {
+          if ((occupiedUntil[slot] ?? 0) > rowIndex) {
+            throw new Error("Overlapping spans in a clipboard table");
+          }
+          occupiedUntil[slot] = rowIndex + rowspan;
+        }
+        const align = alignOf(cell);
+        aligns[column] ??= align;
+        const scope = attr(cell, "scope")?.toLowerCase();
+        physical.push({
+          column,
+          colspan,
+          rowspan,
+          align,
+          header: name(cell) === "th",
+          scope:
+            scope === "col" || scope === "row" || scope === "colgroup" || scope === "rowgroup"
+              ? scope
+              : undefined,
+        });
+        line[column] = emptyRow || hidden(cell) ? [] : tableCellContent(children(cell), ctx);
+        column = end;
       }
+      converted.push(line);
+      layout.push({ section, group, cells: physical });
     }
-    for (const cell of cells) {
-      const body = trimFlow(children(cell).flatMap((child) => convertInline(child, ctx)));
-      const align = alignOf(cell);
-      const column = line.length;
-      if (aligns[column] === undefined) aligns[column] = align;
-      const colspan = Math.max(
-        1,
-        Math.min(20, Number.parseInt(attr(cell, "colspan") ?? "1", 10) || 1),
-      );
-      line.push(body);
-      for (let extra = 1; extra < colspan; extra += 1) line.push([]);
-      const rowspan = Math.max(
-        1,
-        Math.min(20, Number.parseInt(attr(cell, "rowspan") ?? "1", 10) || 1),
-      );
-      if (rowspan > 1) pendingRowspan.push({ column, remaining: rowspan - 1 });
-    }
-    if (rowIndex > 0 || hasHeader) converted.push(line);
-    else converted.push(line);
-  });
+  }
 
-  if (converted.length === 0) return [];
-  const header = hasHeader ? converted[0] : null;
-  const body = hasHeader ? converted.slice(1) : converted;
-  if (header)
-    header.forEach((_cell, index) => {
-      if (aligns[index] === undefined) aligns[index] = null;
-    });
-  return [{ kind: "table", align: aligns, header, rows: body }];
+  const grid = converted.map((row) =>
+    Array.from({ length: columns }, (_, column) => row[column] ?? []),
+  );
+  const first = layout[0];
+  const hasHeader =
+    first.section === "thead" ||
+    (first.cells.length > 0 &&
+      first.cells.every(
+        (cell) => cell.header && cell.scope !== "row" && cell.scope !== "rowgroup",
+      ));
+  return [
+    {
+      kind: "table",
+      align: Array.from({ length: columns }, (_, column) => aligns[column] ?? null),
+      header: hasHeader ? grid[0] : null,
+      rows: hasHeader ? grid.slice(1) : grid,
+      caption: title.length ? title : undefined,
+      layout,
+    },
+  ];
+}
+
+function listInteger(value: string | null): number | undefined {
+  const number = Number.parseInt(value ?? "", 10);
+  return Number.isSafeInteger(number) ? number : undefined;
+}
+
+function ownTask(node: AnyNode): ListItem["task"] {
+  for (const child of children(node)) {
+    const tag = name(child);
+    if (hidden(child) || DROP_NAMES.has(tag) || /^(?:ol|ul|li|table)$/.test(tag)) continue;
+    if (tag === "input" && /^checkbox$/i.test(attr(child, "type") ?? "")) {
+      return hasAttr(child, "checked") ? "done" : "todo";
+    }
+    const nested = ownTask(child);
+    if (nested) return nested;
+  }
 }
 
 function listBlock(node: AnyNode, ctx: Context): Block[] {
   const ordered = name(node) === "ol";
-  const start = ordered ? Number.parseInt(attr(node, "start") ?? "1", 10) : undefined;
+  const reversed = ordered && hasAttr(node, "reversed");
+  const entries = children(node).filter((child) => name(child) === "li" && !hidden(child));
+  const start = ordered
+    ? (listInteger(attr(node, "start")) ?? (reversed ? entries.length : 1))
+    : undefined;
   const items: ListItem[] = [];
-  for (const li of children(node).filter((child) => name(child) === "li")) {
+  for (const li of entries) {
     const blocks = convertBlocks(children(li), ctx);
-    let task: "done" | "todo" | undefined;
-    for (const input of walk(li)) {
-      if (name(input) === "input" && (attr(input, "type") ?? "").toLowerCase() === "checkbox") {
-        task = hasAttr(input, "checked") ? "done" : "todo";
-      }
-    }
     if (blocks.length === 0) {
       const inline = children(li).flatMap((child) => convertInline(child, ctx));
       blocks.push(...paragraphBlocks(inline));
     }
-    items.push({ blocks, task });
+    items.push({
+      blocks,
+      task: ownTask(li),
+      value: ordered ? listInteger(attr(li, "value")) : undefined,
+    });
   }
-  return [{ kind: "list", ordered, start: Number.isFinite(start) ? start : undefined, items }];
-}
-
-function* walk(node: AnyNode): Generator<AnyNode> {
-  yield node;
-  for (const child of children(node)) yield* walk(child);
+  return items.length ? [{ kind: "list", ordered, start, reversed, items }] : [];
 }
 
 function blockNode(node: AnyNode, ctx: Context): Block[] {
@@ -669,73 +723,23 @@ function convertBlocks(nodes: AnyNode[], ctx: Context): Block[] {
   return out;
 }
 
-function findBase(nodes: AnyNode[]): string | null {
-  for (const node of nodes) {
-    if (name(node) === "base") {
-      const href = attr(node, "href");
-      if (href) return href;
-    }
-    const found = findBase(children(node));
-    if (found) return found;
-  }
-  return null;
-}
-
-function normalizeClipboardHtml(raw: string): string {
-  const start = raw.indexOf("<!--StartFragment-->");
-  const end = raw.indexOf("<!--EndFragment-->");
-  if (start >= 0) {
-    return raw.slice(start + "<!--StartFragment-->".length, end >= 0 ? end : undefined);
-  }
-  // Windows CF_HTML from some applications keeps its byte-offset header.
-  if (/^Version:\d/m.test(raw) && /StartHTML:/m.test(raw)) {
-    const bodyStart = raw.indexOf("<");
-    if (bodyStart > 0) return raw.slice(bodyStart);
-  }
-  return raw;
-}
-
 export async function readHtml(raw: string): Promise<Block[]> {
-  const { parse, parseFragment } = await import("parse5");
-  const html = normalizeClipboardHtml(raw);
-  let nodes: AnyNode[];
-  let base: string | null;
-  if (/^\s*(?:<!doctype\b|<html\b|<head\b|<body\b)/i.test(html)) {
-    const doc = parse(html) as AnyNode;
-    const htmlElement = children(doc).find((node) => name(node) === "html");
-    const body = htmlElement ? children(htmlElement).find((node) => name(node) === "body") : null;
-    nodes = children(body ?? htmlElement ?? doc);
-    base = findBase(children(htmlElement ?? doc));
-  } else {
-    const fragment = parseFragment(html) as AnyNode;
-    nodes = children(fragment);
-    base = findBase(nodes);
-  }
-  if (!base) {
-    try {
-      // A browser normally writes absolute URLs; a relative one without a base
-      // cannot be resolved and is kept as-is.
-      base = null;
-    } catch {
-      base = null;
-    }
-  }
+  const { root, base } = await parseClipboardHtml(raw);
+  const nodes = children(root);
   return trimBlocks(convertBlocks(nodes, { base, mathNodes: decodedMathNodes(nodes) }));
 }
 
 /** Inline HTML from a Markdown token, parsed with the same rules. */
 export async function readHtmlInline(raw: string): Promise<Inline[]> {
-  const { parseFragment } = await import("parse5");
-  const fragment = parseFragment(raw) as AnyNode;
-  const base = findBase(children(fragment));
-  const nodes = children(fragment);
+  const { root, base } = await parseClipboardHtml(raw);
+  const nodes = children(root);
   const ctx = { base, mathNodes: decodedMathNodes(nodes) };
   return joinText(nodes.flatMap((child) => convertInline(child, ctx)));
 }
 
 /** Plain text extraction for the last-resort fallback. */
 export function htmlToText(raw: string): string {
-  return normalizeClipboardHtml(raw)
+  return clipboardHtmlTextSource(raw)
     .replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ")
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/(?:p|div|li|h[1-6]|tr|blockquote)>/gi, "\n")

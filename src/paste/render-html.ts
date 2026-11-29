@@ -4,7 +4,8 @@
 //! came from. Math is rendered to MathML by KaTeX, which needs no stylesheet.
 
 import katex from "katex";
-import type { Align, Block, Inline } from "./ir.ts";
+import type { Align, Block, Inline, PasteTable } from "./ir.ts";
+import { tableRows } from "./ir.ts";
 
 export function escapeHtml(value: string): string {
   return value
@@ -76,7 +77,32 @@ function alignStyle(align: Align): string {
   return align ? ` style="text-align: ${align}"` : "";
 }
 
-function renderTable(block: Extract<Block, { kind: "table" }>): string {
+function renderTable(block: PasteTable): string {
+  const caption = block.caption ? `<caption>${renderInline(block.caption)}</caption>` : "";
+  if (block.layout) {
+    const rows = tableRows(block);
+    const sections: string[] = [];
+    let group: number | undefined;
+    let section: string | undefined;
+    for (const [index, row] of block.layout.entries()) {
+      if (row.group !== group) {
+        if (section) sections.push(`</${section}>`);
+        group = row.group;
+        section = row.section;
+        sections.push(`<${section}>`);
+      }
+      const cells = row.cells.map((cell) => {
+        const tag = cell.header ? "th" : "td";
+        const colspan = cell.colspan > 1 ? ` colspan="${cell.colspan}"` : "";
+        const rowspan = cell.rowspan > 1 ? ` rowspan="${cell.rowspan}"` : "";
+        const scope = cell.scope ? ` scope="${cell.scope}"` : "";
+        return `<${tag}${colspan}${rowspan}${scope}${alignStyle(cell.align)}>${renderInline(rows[index][cell.column])}</${tag}>`;
+      });
+      sections.push(`<tr>${cells.join("")}</tr>`);
+    }
+    if (section) sections.push(`</${section}>`);
+    return `<table>${caption}${sections.join("")}</table>`;
+  }
   const columns = Math.max(block.header?.length ?? 0, ...block.rows.map((row) => row.length), 1);
   const cell = (tag: "td" | "th", nodes: readonly Inline[], index: number) =>
     `<${tag}${alignStyle(block.align[index] ?? null)}>${renderInline(nodes)}</${tag}>`;
@@ -89,7 +115,7 @@ function renderTable(block: Extract<Block, { kind: "table" }>): string {
         `<tr>${Array.from({ length: columns }, (_unused, index) => cell("td", row[index] ?? [], index)).join("")}</tr>`,
     )
     .join("");
-  return `<table>${head}<tbody>${rows}</tbody></table>`;
+  return `<table>${caption}${head}<tbody>${rows}</tbody></table>`;
 }
 
 function renderBlocks(blocks: readonly Block[]): string {
@@ -105,7 +131,10 @@ function renderBlocks(blocks: readonly Block[]): string {
         case "list": {
           const tag = block.ordered ? "ol" : "ul";
           const start =
-            block.ordered && block.start && block.start !== 1 ? ` start="${block.start}"` : "";
+            block.ordered && block.start !== undefined && (block.start !== 1 || block.reversed)
+              ? ` start="${block.start}"`
+              : "";
+          const reversed = block.reversed ? " reversed" : "";
           const items = block.items
             .map((item) => {
               const checkbox =
@@ -114,10 +143,12 @@ function renderBlocks(blocks: readonly Block[]): string {
                   : item.task === "todo"
                     ? '<input type="checkbox" disabled> '
                     : "";
-              return `<li>${checkbox}${renderBlocks(item.blocks)}</li>`;
+              const value =
+                block.ordered && item.value !== undefined ? ` value="${item.value}"` : "";
+              return `<li${value}>${checkbox}${renderBlocks(item.blocks)}</li>`;
             })
             .join("");
-          return `<${tag}${start}>${items}</${tag}>`;
+          return `<${tag}${start}${reversed}>${items}</${tag}>`;
         }
         case "quote":
           return `<blockquote>${renderBlocks(block.blocks)}</blockquote>`;

@@ -8,8 +8,15 @@
 import type { DocumentLanguage } from "../api.ts";
 import { chooseSource, type ClipboardPayload, type SourceFormat } from "./detect.ts";
 import type { Block, Inline } from "./ir.ts";
-import { inlineText, isBlockFragment, trimBlocks } from "./ir.ts";
-import { readHtml, htmlToText } from "./read-html.ts";
+import {
+  inlineText,
+  isBlockFragment,
+  MAX_PASTE_NODES,
+  PasteComplexityError,
+  tableRows,
+  trimBlocks,
+} from "./ir.ts";
+import { readHtml } from "./read-html.ts";
 import { readMarkdown } from "./read-markdown.ts";
 import { readTypst } from "./read-typst.ts";
 import { readAsciidoc } from "./read-asciidoc.ts";
@@ -19,7 +26,7 @@ import { renderTypst } from "./render-typst.ts";
 import { renderAsciidoc } from "./render-asciidoc.ts";
 import { renderLatex } from "./render-latex.ts";
 import { escapeHtml, renderHtmlFragment } from "./render-html.ts";
-import { sanitizeHtmlFragment } from "./html-fragment.ts";
+import { clipboardPlainText, sanitizeHtmlFragment } from "./html-fragment.ts";
 import { escapeMarkdownCurrency } from "../math-delimiters.ts";
 
 export interface ImageRequest {
@@ -58,7 +65,7 @@ export interface PasteResult {
 
 const MAX_HTML = 2_000_000;
 const MAX_TEXT = 1_000_000;
-const MAX_NODES = 20_000;
+const TOO_COMPLEX = "The pasted fragment was too complex to convert; pasted it as plain text.";
 
 function isRemote(src: string): boolean {
   return /^https?:/i.test(src);
@@ -84,6 +91,7 @@ function collectImages(blocks: readonly Block[], out: Inline[] = []): Inline[] {
         collectImages(block.blocks, out);
         break;
       case "table":
+        if (block.caption) inline(block.caption);
         if (block.header) for (const cell of block.header) inline(cell);
         for (const row of block.rows) for (const cell of row) inline(cell);
         break;
@@ -95,7 +103,7 @@ function collectImages(blocks: readonly Block[], out: Inline[] = []): Inline[] {
 }
 
 function exceedsNodeLimit(blocks: readonly Block[]): boolean {
-  let remaining = MAX_NODES;
+  let remaining = MAX_PASTE_NODES;
   const pending: Array<Block | Inline> = [];
   const enqueue = (nodes: readonly (Block | Inline)[], containers = 0): boolean => {
     remaining -= nodes.length + containers;
@@ -115,6 +123,7 @@ function exceedsNodeLimit(blocks: readonly Block[]): boolean {
     if (node.kind === "quote" && !enqueue(node.blocks)) return true;
     if (node.kind === "list" && !node.items.every((item) => enqueue(item.blocks, 1))) return true;
     if (node.kind === "table") {
+      if (node.caption && !enqueue(node.caption)) return true;
       if (node.header && !enqueueRow(node.header)) return true;
       if (!node.rows.every(enqueueRow)) return true;
     }
@@ -209,11 +218,19 @@ function usableText(text: string | null): string {
   return text?.trim() ? text : "";
 }
 
-function fallbackText(payload: ClipboardPayload, destination: DocumentLanguage): string {
-  const text =
-    usableText(payload.text) ||
-    (payload.html ? htmlToText(payload.html) : "") ||
-    usableText(payload.markdown);
+async function fallbackText(
+  payload: ClipboardPayload,
+  destination: DocumentLanguage,
+): Promise<string> {
+  let text = usableText(payload.text);
+  if (!text && payload.html) {
+    try {
+      text = await clipboardPlainText(payload.html);
+    } catch {
+      // A malformed or excessively nested fragment can still have a text flavour.
+    }
+  }
+  text ||= usableText(payload.markdown);
   return destination === "html" ? escapeHtml(text) : text;
 }
 
@@ -297,7 +314,7 @@ export async function planPaste(
   if (tooLarge) {
     notices.push("The clipboard was too large to convert; pasted it as plain text.");
     return {
-      text: fallbackText(payload, destination),
+      text: await fallbackText(payload, destination),
       block: false,
       source,
       converted: false,
@@ -334,9 +351,9 @@ export async function planPaste(
     else blocks = await readTypst(raw);
 
     if (exceedsNodeLimit(blocks)) {
-      notices.push("The pasted fragment was too complex to convert; pasted it as plain text.");
+      notices.push(TOO_COMPLEX);
       return {
-        text: fallbackText(payload, destination),
+        text: await fallbackText(payload, destination),
         block: false,
         source,
         converted: false,
@@ -362,7 +379,7 @@ export async function planPaste(
       const fallback =
         choice.fromText && payload.text
           ? literalFor(destination, payload.text)
-          : fallbackText(payload, destination);
+          : await fallbackText(payload, destination);
       if (!fallback.trim()) return null;
       return { text: fallback, block: plainBlock(fallback), source, converted: false, notices };
     }
@@ -374,10 +391,14 @@ export async function planPaste(
       notices,
     };
   } catch (error) {
-    console.warn(`[paste] conversion failed: ${String(error)}`);
-    notices.push("The clipboard could not be converted; pasted it as plain text.");
+    if (error instanceof PasteComplexityError) {
+      notices.push(TOO_COMPLEX);
+    } else {
+      console.warn(`[paste] conversion failed: ${String(error)}`);
+      notices.push("The clipboard could not be converted; pasted it as plain text.");
+    }
     return {
-      text: fallbackText(payload, destination),
+      text: await fallbackText(payload, destination),
       block: false,
       source,
       converted: false,
@@ -396,8 +417,11 @@ export function visibleText(blocks: readonly Block[]): string {
         return block.items.map((item) => visibleText(item.blocks)).join("\n");
       if (block.kind === "code") return block.text;
       if (block.kind === "table") {
-        const rows = [...(block.header ? [block.header] : []), ...block.rows];
-        return rows.map((row) => row.map((cell) => inlineText(cell)).join(" ")).join("\n");
+        const title = block.caption ? [inlineText(block.caption)] : [];
+        return [
+          ...title,
+          ...tableRows(block).map((row) => row.map((cell) => inlineText(cell)).join(" ")),
+        ].join("\n");
       }
       return "";
     })

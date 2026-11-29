@@ -14,8 +14,8 @@
 //! Format › Table cannot produce different bytes — the same rule the completion
 //! catalog follows for its snippets.
 
-import type { Block, Inline } from "./ir.ts";
-import { inlineText } from "./ir.ts";
+import type { Block, Inline, PasteList, PasteTable } from "./ir.ts";
+import { inlineText, listNumbers, tableRows } from "./ir.ts";
 
 /**
  * Escape the ten characters LaTeX treats as markup.
@@ -112,43 +112,83 @@ function renderInline(nodes: readonly Inline[]): string {
   return out;
 }
 
-function renderList(block: Extract<Block, { kind: "list" }>): string {
+function renderList(block: PasteList): string {
   const environment = block.ordered ? "enumerate" : "itemize";
+  const numbers = block.ordered ? listNumbers(block) : [];
+  const explicit =
+    block.ordered &&
+    (block.reversed ||
+      (block.start ?? 1) !== 1 ||
+      block.items.some((item) => item.value !== undefined || item.task));
   const items = block.items
-    .map((item) => {
+    .map((item, index) => {
       // A task item has no LaTeX syntax; the marker becomes a literal checkbox,
       // which is what `latexUnsupported("task")` tells the reader to write.
       const marker =
         item.task === "done" ? "[\\checkmark] " : item.task === "todo" ? "$\\square$ " : "";
       const body = renderBlocks(item.blocks).trim();
+      if (explicit) {
+        const task =
+          item.task === "done" ? "$\\checkmark$ " : item.task === "todo" ? "$\\square$ " : "";
+        return `  \\item[${numbers[index]}.] ${task}${body}`;
+      }
       return `  \\item ${marker}${body}`;
     })
     .join("\n");
   return `\\begin{${environment}}\n${items}\n\\end{${environment}}`;
 }
 
-function renderTable(block: Extract<Block, { kind: "table" }>): string {
+function tableCellLines(nodes: readonly Inline[]): Inline[][] {
+  const lines: Inline[][] = [[]];
+  for (const node of nodes) {
+    if (node.kind === "break") {
+      lines.push([]);
+    } else if ("children" in node) {
+      const inner = tableCellLines(node.children);
+      for (const [index, children] of inner.entries()) {
+        if (index > 0) lines.push([]);
+        lines[lines.length - 1].push({ ...node, children });
+      }
+    } else {
+      lines[lines.length - 1].push(node);
+    }
+  }
+  return lines;
+}
+
+function renderTableCell(nodes: readonly Inline[]): string {
+  const lines = tableCellLines(nodes).map(renderInline);
+  return lines.length > 1 ? `\\shortstack[l]{${lines.join(" \\\\ ")}}` : lines[0];
+}
+
+function renderTable(block: PasteTable): string {
   const columns = Math.max(block.header?.length ?? 0, ...block.rows.map((row) => row.length), 1);
-  const cell = (nodes: readonly Inline[] | undefined) => renderInline(nodes ?? []);
-  // `l` for every column: alignment is a nicety the reader can change, and a
-  // wrong `p{}` width would overflow the page.
-  const spec = "l".repeat(columns);
+  const alignment = (value: string | null | undefined) =>
+    value === "right" ? "r" : value === "center" ? "c" : "l";
+  const spec = Array.from({ length: columns }, (_, index) => alignment(block.align[index])).join(
+    "",
+  );
   const lines: string[] = [
     "\\begin{table}[htbp]",
     "  \\centering",
+    ...(block.caption ? [`  \\caption{${renderInline(block.caption)}}`] : []),
     `  \\begin{tabular}{${spec}}`,
     "    \\hline",
   ];
-  if (block.header) {
-    lines.push(
-      `    ${Array.from({ length: columns }, (_, index) => cell(block.header?.[index])).join(" & ")} \\\\`,
-    );
-    lines.push("    \\hline");
-  }
-  for (const row of block.rows) {
-    lines.push(
-      `    ${Array.from({ length: columns }, (_, index) => cell(row[index])).join(" & ")} \\\\`,
-    );
+  for (const [index, row] of tableRows(block).entries()) {
+    const placements = new Map(block.layout?.[index]?.cells.map((cell) => [cell.column, cell]));
+    const cells: string[] = [];
+    for (let column = 0; column < columns;) {
+      const placement = placements.get(column);
+      const span = placement?.colspan ?? 1;
+      const value = renderTableCell(row[column] ?? []);
+      cells.push(
+        span > 1 ? `\\multicolumn{${span}}{${alignment(placement?.align)}}{${value}}` : value,
+      );
+      column += span;
+    }
+    lines.push(`    ${cells.join(" & ")} \\\\`);
+    if (index === 0 && block.header) lines.push("    \\hline");
   }
   lines.push("    \\hline", "  \\end{tabular}", "\\end{table}");
   return lines.join("\n");

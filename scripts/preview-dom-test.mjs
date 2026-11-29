@@ -177,6 +177,37 @@ try {
   })()`);
   await evaluate(`(async()=>{window.previewTest=await import('/src/markdown.ts');return true;})()`);
 
+  const richStructures = await evaluate(`(async()=> {
+    const {planPaste}=await import('/src/paste/index.ts');
+    const table='<table><caption>Coordinates</caption><tr><th scope="col">A</th><th>B</th><th>C</th></tr>'+
+      '<tr><td colspan="2" rowspan="2"><code>x|y</code></td><td>R1C3</td></tr>'+
+      '<tr><td>R2C3<br>Line two</td></tr></table>';
+    const list='<ol reversed start="9"><li>Nine</li>'+
+      '<li value="4"><input type="checkbox" checked>Four</li></ol>';
+    const result=await planPaste({html:table+list,markdown:null,text:null},'markdown');
+    const target=document.createElement('div');
+    target.innerHTML=window.previewTest.renderPreview(result.text,{
+      baseDir:null,math:false,mermaid:false,map:false
+    }).html;
+    const next=target.querySelector('table');
+    const cell=next?.rows[1]?.cells[0];
+    const ordered=target.querySelector('ol');
+    const task=ordered?.querySelector('input');
+    return {
+      table:next?.caption?.textContent==='Coordinates' &&
+        next?.rows[0]?.cells[0]?.scope==='col' && cell?.rowSpan===2 && cell?.colSpan===2 &&
+        cell?.querySelector('code')?.textContent==='x|y' &&
+        next?.rows[2]?.cells.length===1 && !!next?.rows[2]?.cells[0]?.querySelector('br'),
+      list:ordered?.reversed===true && ordered?.start===9 && ordered?.children[1]?.value===4 &&
+        task?.checked===true && task?.disabled===true,
+    };
+  })()`);
+  check("rich-paste table coordinates survive the Markdown DOM sanitizer", richStructures.table);
+  check(
+    "rich-paste reversed list and checkbox survive the Markdown DOM sanitizer",
+    richStructures.list,
+  );
+
   for (const [map, prefix] of [
     [false, 65500],
     [true, 65475],

@@ -1,6 +1,7 @@
 //! Intermediate representation → Typst markup.
 
-import type { Align, Block, Inline } from "./ir.ts";
+import type { Align, Block, Inline, PasteList, PasteTable } from "./ir.ts";
+import { listNumbers, tableRows } from "./ir.ts";
 import { texToTypstMath } from "./math.ts";
 import { typstString } from "../image-syntax.ts";
 
@@ -86,16 +87,35 @@ function renderInline(nodes: readonly Inline[], inTable = false): string {
   return out;
 }
 
-function renderList(block: Extract<Block, { kind: "list" }>): string {
-  const lines: string[] = [];
-  for (const [index, item] of block.items.entries()) {
-    const marker = block.ordered ? "+ " : "- ";
+function renderList(block: PasteList): string {
+  const numbers = block.ordered ? listNumbers(block) : [];
+  const explicit =
+    block.ordered &&
+    (block.reversed ||
+      (block.start ?? 1) !== 1 ||
+      block.items.some((item) => item.value !== undefined));
+  const bodies = block.items.map((item) => {
     const task = item.task === "done" ? "☑ " : item.task === "todo" ? "☐ " : "";
-    const rendered = renderBlocks(item.blocks).trim();
-    const bodyLines = rendered.split("\n");
-    lines.push(`${marker}${task}${bodyLines[0] ?? ""}`);
-    for (const line of bodyLines.slice(1)) lines.push(`  ${line}`);
-    void index;
+    return task + renderBlocks(item.blocks).trim();
+  });
+  if (numbers.some((number) => number < 0)) {
+    // Typst rejects negative enum counters. Keep the labels visible in both
+    // the paged and HTML renderers.
+    return bodies.map((body, index) => `#block[#text("${numbers[index]}.") ${body}]`).join("\n");
+  }
+  if (bodies.some((body) => !body)) {
+    const items = bodies.map((body, index) =>
+      block.ordered ? `enum.item(${numbers[index]}, [${body}])` : `[${body}]`,
+    );
+    return `#${block.ordered ? "enum" : "list"}(${items.join(", ")})`;
+  }
+  const lines: string[] = [];
+  for (const [index, body] of bodies.entries()) {
+    const marker = explicit ? `${numbers[index]}. ` : block.ordered ? "+ " : "- ";
+    const bodyLines = body.split("\n");
+    lines.push(marker + bodyLines[0]);
+    const indent = " ".repeat(marker.length);
+    for (const line of bodyLines.slice(1)) lines.push(`${indent}${line}`);
   }
   return lines.join("\n");
 }
@@ -104,7 +124,7 @@ function alignment(align: Align): string {
   return align ?? "left";
 }
 
-function renderTable(block: Extract<Block, { kind: "table" }>): string {
+function renderTable(block: PasteTable): string {
   const columns = Math.max(block.header?.length ?? 0, ...block.rows.map((row) => row.length), 1);
   const parts: string[] = [`columns: ${columns}`];
   if (block.align.some((value) => value !== null)) {
@@ -113,12 +133,42 @@ function renderTable(block: Extract<Block, { kind: "table" }>): string {
     );
   }
   const cell = (nodes: readonly Inline[]) => `[${renderInline(nodes, true)}]`;
-  if (block.header) parts.push(`table.header(${block.header.map(cell).join(", ")})`);
-  for (const row of block.rows) {
-    const cells = Array.from({ length: columns }, (_unused, index) => cell(row[index] ?? []));
-    parts.push(cells.join(", "));
+  if (block.layout) {
+    const rows = tableRows(block);
+    const header: string[] = [];
+    const body: string[] = [];
+    const footer: string[] = [];
+    for (const [y, row] of block.layout.entries()) {
+      const group =
+        row.section === "thead" || (y === 0 && block.header)
+          ? header
+          : row.section === "tfoot"
+            ? footer
+            : body;
+      for (const placement of row.cells) {
+        const { column: x, colspan, rowspan, align } = placement;
+        const position = [`x: ${x}`, `y: ${y}`];
+        if (colspan > 1) position.push(`colspan: ${colspan}`);
+        if (rowspan > 1) position.push(`rowspan: ${rowspan}`);
+        if (align) position.push(`align: ${align}`);
+        const contents = cell(rows[y][x]);
+        // Typst has column headers. Emphasize a row header within the body.
+        const body = placement.header && group !== header ? `[#strong${contents}]` : contents;
+        group.push(`table.cell(${position.join(", ")})${body}`);
+      }
+    }
+    if (header.length) parts.push(`table.header(${header.join(", ")})`);
+    if (footer.length) parts.push(`table.footer(${footer.join(", ")})`);
+    parts.push(...body);
+  } else {
+    if (block.header) parts.push(`table.header(${block.header.map(cell).join(", ")})`);
+    for (const row of block.rows) {
+      const cells = Array.from({ length: columns }, (_unused, index) => cell(row[index] ?? []));
+      parts.push(cells.join(", "));
+    }
   }
-  return `#table(${parts.join(", ")})`;
+  const table = `table(${parts.join(", ")})`;
+  return block.caption ? `#figure(${table}, caption: ${cell(block.caption)})` : `#${table}`;
 }
 
 function renderBlocks(blocks: readonly Block[]): string {
