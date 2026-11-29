@@ -97,20 +97,65 @@ export function clipboardAttribute(node: AnyNode, key: string): string | null {
   return node?.attrs?.find((entry: AnyNode) => entry.name.toLowerCase() === key)?.value ?? null;
 }
 
-export function clipboardVisibility(node: AnyNode): "visible" | "hidden" | "collapsed" {
-  if (clipboardAttribute(node, "hidden") !== null) return "collapsed";
-  const style = (clipboardAttribute(node, "style") ?? "").toLowerCase();
-  if (!style) return "visible";
-  const properties = new Map<string, { value: string; important: boolean }>();
-  for (const [, property, value, priority] of style.matchAll(
-    /(?:^|;)\s*(display|visibility)\s*:\s*([^;!]+?)\s*(!important\s*)?(?=;|$)/g,
-  )) {
-    if (priority || !properties.get(property)?.important) {
-      properties.set(property, { value: value.trim(), important: Boolean(priority) });
+function splitStyleDeclarations(style: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let quote: string | null = null;
+  for (let index = 0; index < style.length; index += 1) {
+    const ch = style[index];
+    if (quote) {
+      if (ch === "\\" && index + 1 < style.length) {
+        index += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "(") {
+      depth += 1;
+    } else if (ch === ")" && depth > 0) {
+      depth -= 1;
+    } else if (ch === ";" && depth === 0) {
+      parts.push(style.slice(start, index));
+      start = index + 1;
     }
   }
-  const visibility = properties.get("visibility")?.value;
-  if (properties.get("display")?.value === "none" || visibility === "collapse") return "collapsed";
+  parts.push(style.slice(start));
+  return parts;
+}
+
+/** Parse inline CSS declarations, honoring `!important` and ignoring `--*` custom properties. */
+export function clipboardStyleProperties(node: AnyNode): Map<string, string> {
+  const style = (clipboardAttribute(node, "style") ?? "").toLowerCase();
+  const out = new Map<string, string>();
+  if (!style) return out;
+  const important = new Set<string>();
+  for (const declaration of splitStyleDeclarations(style)) {
+    const colon = declaration.indexOf(":");
+    if (colon <= 0) continue;
+    const property = declaration.slice(0, colon).trim();
+    if (!property || property.startsWith("--")) continue;
+    const rawValue = declaration.slice(colon + 1).trim();
+    if (!rawValue) continue;
+    const isImportant = /\s*!important\s*$/i.test(rawValue);
+    const value = rawValue.replace(/\s*!important\s*$/i, "").trim();
+    if (!value) continue;
+    if (isImportant || !important.has(property)) {
+      out.set(property, value);
+      if (isImportant) important.add(property);
+    }
+  }
+  return out;
+}
+
+export function clipboardVisibility(node: AnyNode): "visible" | "hidden" | "collapsed" {
+  if (clipboardAttribute(node, "hidden") !== null) return "collapsed";
+  const properties = clipboardStyleProperties(node);
+  const visibility = properties.get("visibility");
+  if (properties.get("display") === "none" || visibility === "collapse") return "collapsed";
   return visibility === "hidden" ? "hidden" : "visible";
 }
 
@@ -140,10 +185,20 @@ const SELECTION_CONTEXT = new Set([
   "b",
   "blockquote",
   "code",
+  "dd",
   "del",
+  "dl",
+  "dt",
   "em",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
   "i",
   "li",
+  "mark",
   "ol",
   "pre",
   "s",
@@ -161,6 +216,19 @@ const SELECTION_CONTEXT = new Set([
   "ul",
 ]);
 const TABLE_SLOTS = new Set(["thead", "tbody", "tfoot", "tr", "td", "th"]);
+
+function hasSemanticSelectionStyle(node: AnyNode): boolean {
+  const props = clipboardStyleProperties(node);
+  if (props.size === 0) return false;
+  if (/^(?:bold|bolder|[6-9]\d{2})$/.test(props.get("font-weight") ?? "")) return true;
+  if (/^(?:italic|oblique)\b/.test(props.get("font-style") ?? "")) return true;
+  const decoration = props.get("text-decoration-line") ?? props.get("text-decoration") ?? "";
+  if (/\bline-through\b/.test(decoration)) return true;
+  if (/^(?:super|sub)$/.test(props.get("vertical-align") ?? "")) return true;
+  if (/^(?:pre|pre-wrap|break-spaces)$/.test(props.get("white-space") ?? "")) return true;
+  if (/^l\d+\s+level\d+/i.test(props.get("mso-list") ?? "")) return true;
+  return false;
+}
 
 /** Select from an inert tree, keeping the ancestors that give the selection meaning. */
 export async function parseClipboardHtml(raw: string) {
@@ -206,7 +274,13 @@ export async function parseClipboardHtml(raw: string) {
           node.childNodes = children;
           selected.push(node);
         } else if (children.length > 0) {
-          if (SELECTION_CONTEXT.has(name(node))) {
+          const crossesClosingBoundary =
+            /^(?:p|div)$/.test(name(node)) && Boolean(location && location.endOffset <= to);
+          if (
+            SELECTION_CONTEXT.has(name(node)) ||
+            crossesClosingBoundary ||
+            (/^(?:span|div|p|font)$/.test(name(node)) && hasSemanticSelectionStyle(node))
+          ) {
             node.childNodes = children;
             selected.push(node);
           } else {
