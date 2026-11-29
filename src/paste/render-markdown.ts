@@ -39,28 +39,37 @@ function linkDestination(href: string): string {
   return href;
 }
 
+const emphasisMarkers = { strong: "**", em: "*", strike: "~~" };
+
+function delimitEmphasis(body: string, marker: string): string {
+  // Markdown delimiters need non-whitespace on the inside. HTML may put the
+  // separating space inside the tag, so keep it outside the delimiters.
+  const content = body.trim();
+  if (!content) return body;
+  const start = body.indexOf(content);
+  return `${body.slice(0, start)}${marker}${content}${marker}${body.slice(start + content.length)}`;
+}
+
+function appendInlineText(out: string, next: string): string {
+  // A moved space may meet an existing separator. Keep nonbreaking spaces.
+  return out + (out.endsWith(" ") && next.startsWith(" ") ? next.slice(1) : next);
+}
+
 function renderInline(nodes: readonly Inline[]): string {
   let out = "";
   for (const node of nodes) {
     switch (node.kind) {
       case "text":
-        out += escapeText(node.value);
+        out = appendInlineText(out, escapeText(node.value));
         break;
-      case "strong": {
-        const body = renderInline(node.children);
-        out += body ? `**${body}**` : "";
+      case "strong":
+      case "em":
+      case "strike":
+        out = appendInlineText(
+          out,
+          delimitEmphasis(renderInline(node.children), emphasisMarkers[node.kind]),
+        );
         break;
-      }
-      case "em": {
-        const body = renderInline(node.children);
-        out += body ? `*${body}*` : "";
-        break;
-      }
-      case "strike": {
-        const body = renderInline(node.children);
-        out += body ? `~~${body}~~` : "";
-        break;
-      }
       case "code":
         out += codeSpan(node.value);
         break;

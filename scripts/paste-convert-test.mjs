@@ -608,6 +608,43 @@ console.log("\n=== whitespace across inline elements ===");
   );
   check(runs?.text === "a *b* **c** d", "runs of whitespace collapse to one space", runs?.text);
 
+  const wrappedSpaces = [
+    [
+      "<ul><li><b>Action: </b>Review</li></ul>",
+      "- **Action:** Review",
+      "<li><strong>Action:</strong> Review</li>",
+    ],
+    [
+      "<p>See <strong><em> the plan </em></strong> today</p>",
+      "See ***the plan*** today",
+      "<p>See <em><strong>the plan</strong></em> today</p>",
+    ],
+    [
+      "<p>See<i> the plan </i>and<del> the draft </del>today</p>",
+      "See *the plan* and ~~the draft~~ today",
+      "<p>See <em>the plan</em> and <del>the draft</del> today</p>",
+    ],
+    [
+      "<p>See<strong>&nbsp;the plan&nbsp;</strong>today</p>",
+      "See\u00a0**the plan**\u00a0today",
+      "<p>See\u00a0<strong>the plan</strong>\u00a0today</p>",
+    ],
+    [
+      "<p>Run<b> <code> x </code> </b>today</p>",
+      "Run **`  x  `** today",
+      "<p>Run <strong><code> x </code></strong> today</p>",
+    ],
+  ];
+  for (const [html, markdown, rendered] of wrappedSpaces) {
+    const result = await planPaste(payload(html), "markdown");
+    const text = result?.text ?? "";
+    check(
+      result?.converted && text === markdown && marked.parse(text).includes(rendered),
+      `spaces outside the Markdown delimiters in ${html}`,
+      text,
+    );
+  }
+
   const emptyStrong = await planPaste(payload("<p>a<strong> </strong>b</p>", "a b"), "markdown");
   check(
     emptyStrong?.text === "a b",
