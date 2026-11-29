@@ -609,49 +609,52 @@ function pastedInsertSpec(
   const normalized = text.replace(/\r\n?/g, "\n").replace(/^\n+|\n+$/g, "");
   if (!normalized) return null;
 
-  const range = state.selection.main;
-  const doc = state.doc;
   if (!block) {
     return {
-      changes: { from: range.from, to: range.to, insert: normalized },
-      selection: { anchor: range.from + normalized.length },
+      ...state.replaceSelection(normalized),
       scrollIntoView: true,
       userEvent: "input.paste",
     };
   }
 
-  const startLine = doc.lineAt(range.from);
-  const endLine = doc.lineAt(range.to);
-  const before = doc.sliceString(startLine.from, range.from);
-  const after = doc.sliceString(range.to, endLine.to);
-  const indent = /^\s*$/.test(before) ? before : "";
-  let insertion = normalized;
-  if (indent) {
-    insertion = insertion
-      .split("\n")
-      .map((line, index) => (index === 0 ? line : `${indent}${line}`))
-      .join("\n");
-  }
+  const { doc } = state;
+  const ranges = state.selection.ranges;
+  let index = 0;
+  const changes = state.changeByRange((range) => {
+    const next = ranges[++index];
+    const startLine = doc.lineAt(range.from);
+    const endLine = doc.lineAt(range.to);
+    const before = doc.sliceString(startLine.from, range.from);
+    const after = doc.sliceString(range.to, endLine.to);
+    const indent = /^\s*$/.test(before) ? before : "";
+    const insertion = indent
+      ? normalized
+          .split("\n")
+          .map((line, i) => (i === 0 ? line : indent + line))
+          .join("\n")
+      : normalized;
 
-  let prefix = "";
-  if (before.trim() !== "") prefix = "\n\n";
-  else if (startLine.from > 0) {
-    const previous = doc.line(startLine.number - 1);
-    if (previous.text.trim() !== "") prefix = "\n";
-  }
+    let prefix = "";
+    if (before.trim() !== "") prefix = "\n\n";
+    else if (startLine.number > 1 && doc.line(startLine.number - 1).text.trim())
+      prefix = "\n" + indent;
 
-  // A block must not swallow the rest of the line. When there is content
-  // after the paste it starts a fresh paragraph; when there is only
-  // whitespace it is discarded.
-  let suffix = "";
-  let to = range.to;
-  if (after.trim() !== "") suffix = "\n\n";
-  else to = endLine.to;
+    let suffix = "";
+    let to = range.to;
+    if (after.trim() || (next && next.from <= endLine.to)) suffix = "\n\n";
+    else {
+      // Preserve disjoint edits when another cursor is in trailing whitespace.
+      to = endLine.to;
+      if (endLine.number < doc.lines && doc.line(endLine.number + 1).text.trim()) suffix = "\n";
+    }
 
-  const insert = `${prefix}${insertion}${suffix}`;
+    return {
+      changes: { from: range.from, to, insert: prefix + insertion + suffix },
+      range: EditorSelection.cursor(range.from + prefix.length + insertion.length),
+    };
+  });
   return {
-    changes: { from: range.from, to, insert },
-    selection: { anchor: range.from + prefix.length + insertion.length },
+    ...changes,
     scrollIntoView: true,
     userEvent: "input.paste",
   };

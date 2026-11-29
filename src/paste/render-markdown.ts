@@ -1,7 +1,8 @@
 //! Intermediate representation → GitHub-flavoured Markdown.
 
-import type { Align, Block, Inline } from "./ir.ts";
-import { inlineText } from "./ir.ts";
+import type { Align, Block, Inline, PasteList, PasteTable } from "./ir.ts";
+import { inlineText, listNumbers, tableRows } from "./ir.ts";
+import { renderHtmlFragment } from "./render-html.ts";
 import { escapeMarkdownImagePath } from "../image-syntax.ts";
 
 function escapeText(value: string): string {
@@ -101,19 +102,25 @@ function renderInline(nodes: readonly Inline[]): string {
   return out;
 }
 
-function markerWidth(index: number, ordered: boolean): number {
-  return ordered ? String(index + 1).length + 2 : 2;
-}
-
-function renderList(block: Extract<Block, { kind: "list" }>): string {
+function renderList(block: PasteList): string {
+  const numbers = block.ordered ? listNumbers(block) : [];
+  if (
+    block.items.some((item) => item.blocks.length === 0 && !item.task) ||
+    (block.ordered &&
+      (block.reversed ||
+        block.items.some((item) => item.value !== undefined) ||
+        numbers.some((number) => number < 0 || number > 999_999_999)))
+  ) {
+    return renderHtmlFragment([block]);
+  }
   const lines: string[] = [];
   block.items.forEach((item, index) => {
-    const marker = block.ordered ? `${(block.start ?? 1) + index}. ` : "- ";
+    const marker = block.ordered ? `${numbers[index]}. ` : "- ";
     const task = item.task === "done" ? "[x] " : item.task === "todo" ? "[ ] " : "";
     const rendered = renderBlocks(item.blocks).trim();
     const body = rendered || "";
     const bodyLines = body.split("\n");
-    const indent = " ".repeat(markerWidth(index, block.ordered));
+    const indent = " ".repeat(marker.length);
     lines.push(`${marker}${task}${bodyLines[0] ?? ""}`);
     for (const line of bodyLines.slice(1)) lines.push(`${indent}${line}`);
   });
@@ -131,7 +138,34 @@ function alignment(align: Align): string {
   return "---";
 }
 
-function renderTable(block: Extract<Block, { kind: "table" }>): string {
+function needsHtmlCell(nodes: readonly Inline[]): boolean {
+  return nodes.some(
+    (node) =>
+      node.kind === "break" ||
+      (node.kind === "code" && node.value.includes("|")) ||
+      (node.kind === "math" && (node.display || node.tex.includes("|"))) ||
+      ("children" in node && needsHtmlCell(node.children)),
+  );
+}
+
+function renderTable(block: PasteTable): string {
+  // GFM only describes rectangular tables with one header row. HTML also
+  // keeps cell breaks and code pipes intact in Markdown preview.
+  const complexLayout =
+    block.layout &&
+    (!block.header ||
+      block.layout.some(
+        (row, index) =>
+          row.section === "tfoot" ||
+          (row.section === "thead" && index !== 0) ||
+          row.cells.some(
+            (cell) =>
+              cell.colspan > 1 || cell.rowspan > 1 || cell.scope || cell.header !== (index === 0),
+          ),
+      ));
+  if (block.caption || complexLayout || tableRows(block).some((row) => row.some(needsHtmlCell))) {
+    return renderHtmlFragment([block]);
+  }
   const columns = Math.max(block.header?.length ?? 0, ...block.rows.map((row) => row.length), 1);
   const header = block.header ?? Array.from({ length: columns }, () => [] as Inline[]);
   const headerLine = `| ${header.map(renderTableCell).join(" | ")} |`;

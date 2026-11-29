@@ -1560,6 +1560,55 @@ function pasteHarness() {
 }
 const block = (text) => ({ kind: "block", text });
 
+for (const [label, doc, from, to, expected] of [
+  ["before the first line", "Right\nNext", 0, 0, "- Item\n\nRight\nNext"],
+  ["within prose", "LeftXRight", 4, 5, "Left\n\n- Item\n\nRight"],
+  ["at the end of a line", "Left\nNext", 4, 4, "Left\n\n- Item\n\nNext"],
+  ["at the end of the document", "Left", 4, 4, "Left\n\n- Item"],
+]) {
+  const state = EditorState.create({ doc, selection: { anchor: from, head: to } });
+  const spec = insertionContext.pasteInsertionSpec(state, {
+    kind: "pasted",
+    text: "- Item",
+    block: true,
+  });
+  const actual = state.update(spec).newDoc.toString();
+  check(actual === expected, "a pasted block is separate " + label, JSON.stringify(actual));
+}
+
+for (const [doc, find, isBlock, paste, expected] of [
+  ["First a and b", /a(?= and)|b$/g, false, "**item**", "First **item** and **item**"],
+  [
+    "First\nslot\nMiddle\nslot\nLast",
+    /slot/g,
+    true,
+    "- Item",
+    "First\n\n- Item\n\nMiddle\n\n- Item\n\nLast",
+  ],
+]) {
+  const ranges = [...doc.matchAll(find)].map((match) =>
+    EditorSelection.range(match.index, match.index + match[0].length),
+  );
+  let state = EditorState.create({
+    doc,
+    selection: EditorSelection.create(ranges),
+    extensions: [EditorState.allowMultipleSelections.of(true), history()],
+  });
+  const spec = insertionContext.pasteInsertionSpec(state, {
+    kind: "pasted",
+    text: paste,
+    block: isBlock,
+  });
+  state = state.update(spec).state;
+  check(
+    state.doc.toString() === expected && state.selection.ranges.length === 2,
+    "rich " + (isBlock ? "block" : "inline") + " paste replaces both selections",
+    JSON.stringify(state.doc.toString()),
+  );
+  undo({ state, dispatch: (transaction) => (state = transaction.state) });
+  check(state.doc.toString() === doc, "one undo restores both rich paste selections");
+}
+
 {
   const h = pasteHarness();
   const owner = h.fns.capturePasteOwner();

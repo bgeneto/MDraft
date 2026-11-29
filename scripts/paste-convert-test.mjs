@@ -50,6 +50,9 @@ import { readFileSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import { marked } from "marked";
+import { parseFragment } from "parse5";
+import { renderAsciidocChunks } from "../src/asciidoc-render.ts";
+import { renderChunks } from "../src/preview-render.ts";
 import ts from "typescript";
 
 let passed = 0;
@@ -797,7 +800,7 @@ console.log("\n=== HTML and Markdown to AsciiDoc ===");
     "inline syntax",
   );
   check(mdText.includes("* one") && mdText.includes("* two"), "list");
-  check(mdText.includes('[options="header"]') && mdText.includes("|==="), "header table");
+  check(mdText.includes('options="header"') && mdText.includes("|==="), "header table");
 }
 
 console.log("\n=== AsciiDoc to Markdown and AsciiDoc ===");
@@ -1203,6 +1206,396 @@ console.log("\n=== conversion budget ===");
       resolvedImages === beforeLimit + 1,
     "20,000 nodes are accepted and their image is resolved",
     JSON.stringify({ converted: atLimit?.converted, notices: atLimit?.notices, resolvedImages }),
+  );
+}
+
+function htmlNodes(node, tag) {
+  return [
+    ...(node.nodeName === tag ? [node] : []),
+    ...(node.childNodes ?? []).flatMap((child) => htmlNodes(child, tag)),
+  ];
+}
+
+function htmlAttribute(node, name) {
+  return node?.attrs?.find((attr) => attr.name === name)?.value;
+}
+
+function htmlText(node) {
+  return node.nodeName === "#text" ? node.value : (node.childNodes ?? []).map(htmlText).join("");
+}
+
+function renderedMarkdown(source) {
+  return parseFragment(renderChunks(source).chunks.join("\n"));
+}
+
+async function renderedAsciidoc(source) {
+  const { chunks } = await renderAsciidocChunks(source, {
+    baseDir: null,
+    sourcePath: "",
+    math: false,
+  });
+  return parseFragment(chunks.join("\n"));
+}
+
+// Paint rectangles from the rendered table into explicit coordinates. A
+// physical cell index alone cannot distinguish a shifted cell from a rowspan.
+function renderedGrid(dom) {
+  const rows = htmlNodes(dom, "tr");
+  const grid = rows.map(() => []);
+  for (const [y, row] of rows.entries()) {
+    let x = 0;
+    for (const cell of row.childNodes.filter(
+      (node) => node.nodeName === "th" || node.nodeName === "td",
+    )) {
+      while (grid[y][x] !== undefined) x += 1;
+      const colSpan = Number(htmlAttribute(cell, "colspan") ?? 1);
+      const rowSpan = Number(htmlAttribute(cell, "rowspan") ?? 1);
+      const lastRow =
+        rowSpan === 0
+          ? rows.findLastIndex((candidate) => candidate.parentNode === row.parentNode) + 1
+          : Math.min(rows.length, y + rowSpan);
+      for (let yy = y; yy < lastRow; yy++) {
+        for (let xx = x; xx < x + colSpan; xx++) {
+          if (grid[yy][xx] !== undefined) throw new Error("Rendered table overlaps cells");
+          grid[yy][xx] = yy === y && xx === x ? htmlText(cell).trim() : "";
+        }
+      }
+      x += colSpan;
+    }
+  }
+  const columns = Math.max(0, ...grid.map((row) => row.length));
+  return grid.map((row) => Array.from({ length: columns }, (_, column) => row[column] ?? ""));
+}
+
+function windowsHtml(before, selection, after, origin) {
+  const keys = ["StartHTML", "EndHTML", "StartFragment", "EndFragment"];
+  const header = (offsets) =>
+    "Version:1.0\r\n" +
+    keys
+      .map((key, index) => key + ":" + String(offsets[index]).padStart(10, "0") + "\r\n")
+      .join("") +
+    (origin ? "SourceURL:" + origin + "\r\n" : "");
+  const context = Buffer.byteLength(header([0, 0, 0, 0]));
+  const start = context + Buffer.byteLength(before);
+  const end = start + Buffer.byteLength(selection);
+  return header([context, end + Buffer.byteLength(after), start, end]) + before + selection + after;
+}
+
+console.log("\n=== clipboard HTML selection and visibility ===");
+{
+  const envelope = windowsHtml(
+    '<html><head><base href="../assets/"></head><body><p>Outside café 🐱</p>',
+    '<p>Ação <a href="guide.html">guide</a> <img src="//cdn.example.test/a.png" alt="A"></p>',
+    "<p>After selection</p></body></html>",
+    "https://example.test/docs/page.html",
+  );
+  for (const language of ["markdown", "html"]) {
+    const result = await planPaste(payload(envelope), language);
+    const dom =
+      language === "markdown"
+        ? renderedMarkdown(result?.text ?? "")
+        : parseFragment(result?.text ?? "");
+    check(
+      htmlText(dom).trim() === "Ação guide" &&
+        htmlAttribute(htmlNodes(dom, "a")[0], "href") ===
+          "https://example.test/assets/guide.html" &&
+        htmlAttribute(htmlNodes(dom, "img")[0], "src") === "https://cdn.example.test/a.png",
+      language + " keeps only the UTF-8 range and resolves its relative and protocol-relative URLs",
+      result?.text,
+    );
+  }
+  const partial = windowsHtml(
+    "<html><body><p>Outside</p><table><tbody><tr>",
+    "<td>Ação</td><td>Keep</td>",
+    "<td>Outside</td></tr></tbody></table></body></html>",
+  );
+  const selectedCells = await planPaste(payload(partial), "markdown");
+  check(
+    JSON.stringify(renderedGrid(renderedMarkdown(selectedCells?.text ?? ""))) ===
+      '[["Ação","Keep"]]',
+    "a selection of cells retains table context without copying the surrounding cells",
+    selectedCells?.text,
+  );
+  const looseCells = await planPaste(payload("<td>First</td><td>Second</td>"), "markdown");
+  check(
+    JSON.stringify(renderedGrid(renderedMarkdown(looseCells?.text ?? ""))) ===
+      '[["First","Second"]]',
+    "a context-free fragment of cells also becomes a table",
+    looseCells?.text,
+  );
+
+  const marker =
+    '<html><head><base href="https://example.test/base/"></head><body><p>Outside</p>' +
+    '<!--StartFragment --><p>Keep <a href="a">link</a></p><!--EndFragment --><p>After</p></body></html>';
+  const markedSelection = await planPaste(payload(marker), "markdown");
+  check(
+    markedSelection?.text === "Keep [link](https://example.test/base/a)",
+    "HTML clipboard markers delimit the fragment and keep its base",
+    markedSelection?.text,
+  );
+  const cutCharacter = windowsHtml("<html><body>", "é🧪", "</body></html>").replace(
+    /StartFragment:(\d+)/,
+    (_, offset) => "StartFragment:" + String(Number(offset) + 1).padStart(10, "0"),
+  );
+  const invalid = await planPaste(payload(cutCharacter), "html");
+  check(
+    invalid?.text === "",
+    "an invalid UTF-8 selection cannot expose the context",
+    invalid?.text,
+  );
+  const halfMarker = await planPaste(
+    payload("<p>Before</p><!--StartFragment--><p>After</p>"),
+    "markdown",
+  );
+  check(
+    !halfMarker?.text,
+    "an incomplete selection marker cannot expose the context",
+    halfMarker?.text,
+  );
+
+  const hiddenAncestor =
+    "<div hidden><!--StartFragment--><p>Hidden ancestor</p><!--EndFragment--></div>";
+  const hidden =
+    '<ul><li hidden>Hidden item</li><li style="visibility: hidden !important">Hidden CSS</li>' +
+    '<li style="--display:none"><input type="checkbox" checked>Keep</li></ul>';
+  for (const language of ["markdown", "html"]) {
+    const invisible = await planPaste(payload(hiddenAncestor), language);
+    check(
+      !invisible?.text,
+      language + " respects hidden ancestors and the plain fallback",
+      invisible?.text,
+    );
+    const result = await planPaste(payload(hidden), language);
+    const dom =
+      language === "markdown"
+        ? renderedMarkdown(result?.text ?? "")
+        : parseFragment(result?.text ?? "");
+    const items = htmlNodes(dom, "li");
+    const checkbox = htmlNodes(dom, "input");
+    check(
+      items.length === 1 &&
+        htmlText(items[0]).trim() === "Keep" &&
+        checkbox.length === 1 &&
+        htmlAttribute(checkbox[0], "checked") !== undefined &&
+        htmlAttribute(checkbox[0], "disabled") !== undefined,
+      language + " keeps only the visible list item and its inert checkbox",
+      result?.text,
+    );
+  }
+
+  const calls = [];
+  const image = await planPaste(
+    payload(
+      '<base href="https://example.test/"><img src="//example.test/a.png">' +
+        '<img src="//example.test/b.png">',
+    ),
+    "markdown",
+    {
+      maxRemote: 1,
+      resolveImage: async ({ src }) => {
+        calls.push(src);
+        return null;
+      },
+    },
+  );
+  check(
+    calls.join(",") === "https://example.test/a.png" && image?.notices.length === 1,
+    "protocol-relative images with a web base use the remote image budget",
+    JSON.stringify(calls),
+  );
+}
+
+console.log("\n=== rich paste table coordinates and cells ===");
+{
+  const visibility =
+    "<table><tr><th>Left</th><th>Right</th></tr>" +
+    '<tr><td style="visibility: hidden">Discard</td><td>Keep</td></tr></table>';
+  for (const language of ["markdown", "html"]) {
+    const result = await planPaste(payload(visibility), language);
+    const dom =
+      language === "markdown"
+        ? renderedMarkdown(result?.text ?? "")
+        : parseFragment(result?.text ?? "");
+    check(
+      JSON.stringify(renderedGrid(dom)) === '[["Left","Right"],["","Keep"]]',
+      language + " blanks hidden cell contents without moving a visible neighbor",
+      result?.text,
+    );
+  }
+
+  const failures = { markdown: [], asciidoc: [] };
+  let tables = 0;
+  for (let width = 2; width <= 6; width++) {
+    for (let start = 0; start < width; start++) {
+      for (let colspan = 1; start + colspan <= width && colspan <= 2; colspan++) {
+        for (const rowspan of [2, 3]) {
+          tables += 1;
+          const header = Array.from({ length: width }, (_, x) => "H" + x);
+          const expected = [header];
+          let table =
+            "<table><tr>" + header.map((label) => "<th>" + label + "</th>").join("") + "</tr>";
+          for (let y = 0; y <= rowspan; y++) {
+            const row = [];
+            table += "<tr>";
+            for (let x = 0; x < width; x++) {
+              if (x === start && y === 0) {
+                table += '<td colspan="' + colspan + '" rowspan="' + rowspan + '">Merged</td>';
+                row.push("Merged");
+              } else if (y < rowspan && x >= start && x < start + colspan) {
+                row.push("");
+              } else {
+                const value = "R" + y + "C" + x;
+                table += "<td>" + value + "</td>";
+                row.push(value);
+              }
+            }
+            table += "</tr>";
+            expected.push(row);
+          }
+          for (const language of ["markdown", "asciidoc"]) {
+            const result = await planPaste(payload(table + "</table>"), language);
+            const source = result?.text ?? "";
+            const dom =
+              language === "markdown" ? renderedMarkdown(source) : await renderedAsciidoc(source);
+            const actual = renderedGrid(dom);
+            if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+              failures[language].push({ width, start, colspan, rowspan, actual, expected, source });
+            }
+          }
+        }
+      }
+    }
+  }
+  for (const [language, mismatches] of Object.entries(failures)) {
+    check(
+      tables === 70 && mismatches.length === 0,
+      language + " preserves all 70 generated table coordinate grids",
+      JSON.stringify(mismatches[0]),
+    );
+  }
+
+  const groups =
+    '<table><caption>Coordinates</caption><thead><tr><th scope="col">A</th><th>B</th></tr></thead>' +
+    '<tbody><tr><th rowspan="0" scope="rowgroup">Label</th><td>1</td></tr><tr><td>2</td></tr></tbody>' +
+    "<tbody><tr><td>Next</td><td>3</td></tr></tbody><tfoot><tr><td>Total</td><td>6</td></tr></tfoot></table>";
+  const markdown = await planPaste(payload(groups), "markdown");
+  const dom = renderedMarkdown(markdown?.text ?? "");
+  check(
+    htmlText(htmlNodes(dom, "caption")[0] ?? dom).trim() === "Coordinates" &&
+      htmlNodes(dom, "tbody").length === 2 &&
+      htmlNodes(dom, "tfoot").length === 1 &&
+      htmlAttribute(htmlNodes(dom, "th")[2], "scope") === "rowgroup" &&
+      JSON.stringify(renderedGrid(dom)) ===
+        '[["A","B"],["Label","1"],["","2"],["Next","3"],["Total","6"]]',
+    "rowspan zero stops at the row group and preserves caption and headers",
+    markdown?.text,
+  );
+
+  const cellInput =
+    "<table><tr><th>Left</th><th>Right</th></tr><tr><td>plain</td>" +
+    "<td><p><code>x|y</code></p><p>Second<br>Third</p></td></tr></table>";
+  for (const language of ["markdown", "asciidoc"]) {
+    const result = await planPaste(payload(cellInput), language);
+    const target =
+      language === "markdown"
+        ? renderedMarkdown(result?.text ?? "")
+        : await renderedAsciidoc(result?.text ?? "");
+    const cells = htmlNodes(target, "td");
+    check(
+      cells.length === 2 &&
+        htmlText(cells[0]).trim() === "plain" &&
+        htmlText(htmlNodes(cells[1], "code")[0] ?? cells[1]) === "x|y" &&
+        htmlNodes(cells[1], "br").length === 2 &&
+        htmlText(cells[1]).includes("Third"),
+      language + " preserves a code pipe and two line breaks in the same cell",
+      result?.text,
+    );
+  }
+  const latex = await planPaste(payload(cellInput), "latex");
+  check(
+    latex?.text.includes("plain & \\shortstack[l]{\\texttt{x|y} \\\\ Second \\\\ Third}"),
+    "LaTeX writes line breaks within the cell, not as tabular row separators",
+    latex?.text,
+  );
+  const typst = await planPaste(payload(groups), "typst");
+  check(
+    typst?.text.includes("caption: [Coordinates]") &&
+      typst.text.includes("table.cell(x: 0, y: 1, rowspan: 2)[#strong[Label]]") &&
+      typst.text.includes("table.cell(x: 1, y: 2)[2]"),
+    "Typst writes the caption, rowspan and absolute cell coordinates",
+    typst?.text,
+  );
+}
+
+console.log("\n=== rich paste list counters and task ownership ===");
+{
+  const list =
+    "<ol start='9'><li>Nine<ul><li>Child nine</li></ul></li>" +
+    "<li>Ten<ul><li>Child ten</li></ul></li></ol>";
+  const task = "<ul><li>Parent<ul><li><input type='checkbox' checked>Child</li></ul></li></ul>";
+  for (const language of ["markdown", "asciidoc"]) {
+    const render = language === "markdown" ? renderedMarkdown : renderedAsciidoc;
+    const numbered = await planPaste(payload(list), language);
+    const dom = await render(numbered?.text ?? "");
+    const ordered = htmlNodes(dom, "ol")[0];
+    const items = ordered?.childNodes.filter((node) => node.nodeName === "li") ?? [];
+    check(
+      htmlAttribute(ordered, "start") === "9" &&
+        items.length === 2 &&
+        items.every((item) => htmlNodes(item, "ul").length === 1),
+      language + " keeps both child lists on the correct side of the 9 to 10 marker width",
+      numbered?.text,
+    );
+    const checklist = await planPaste(payload(task), language);
+    const checklistDom = await render(checklist?.text ?? "");
+    const child = htmlNodes(checklistDom, "li")[1];
+    const checkbox = child && htmlNodes(child, "input");
+    // Asciidoctor uses a checked glyph for a static checklist. GFM uses an input.
+    check(
+      child &&
+        ((checkbox.length === 1 && htmlNodes(checklistDom, "input").length === 1) ||
+          (language === "asciidoc" &&
+            /✓/.test(htmlText(child)) &&
+            htmlText(checklistDom).match(/✓/g)?.length === 1)),
+      language + " assigns a nested task to the child only",
+      checklist?.text,
+    );
+  }
+
+  const reversed = '<ol reversed start="9"><li>Nine</li><li value="4">Four</li><li>Three</li></ol>';
+  for (const language of ["markdown", "html", "asciidoc"]) {
+    const result = await planPaste(payload(reversed), language);
+    const source = result?.text ?? "";
+    const dom = language === "asciidoc" ? await renderedAsciidoc(source) : parseFragment(source);
+    const ol = htmlNodes(dom, "ol")[0];
+    check(
+      htmlAttribute(ol, "reversed") !== undefined &&
+        htmlAttribute(ol, "start") === "9" &&
+        htmlAttribute(htmlNodes(dom, "li")[1], "value") === "4",
+      language + " preserves reversed lists and explicit counter jumps",
+      source,
+    );
+  }
+  const typst = await planPaste(payload(reversed), "typst");
+  check(
+    typst?.text === "9. Nine\n4. Four\n3. Three",
+    "Typst preserves the resolved counters",
+    typst?.text,
+  );
+  const signed = await planPaste(
+    payload('<ol start="-1"><li>Negative</li><li>Zero</li></ol>'),
+    "typst",
+  );
+  check(
+    signed?.text === '#block[#text("-1.") Negative]\n#block[#text("0.") Zero]',
+    "Typst keeps signed labels as visible text instead of invalid enum counters",
+    signed?.text,
+  );
+  const latex = await planPaste(payload(reversed), "latex");
+  check(
+    latex?.text.includes("\\item[9.] Nine") && latex.text.includes("\\item[3.] Three"),
+    "LaTeX preserves the resolved counters",
+    latex?.text,
   );
 }
 
