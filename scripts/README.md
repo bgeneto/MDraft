@@ -72,6 +72,21 @@ For a read-only benchmark of existing projects, pass
 `MDRAFT_LATEX_TAB_PROBE_FILES` as a JSON array containing the book and parent
 document paths in that order.
 
+## Rich paste regression corpus
+
+Run the app-free paste checks under Node 24 in increasing cost:
+
+1. `npm run paste:convert` — unit and regression assertions for clipboard MIME selection, HTML fragment bounds, visibility, tables, lists, contextual escaping, all five readers/writers, and formula preservation.
+2. `npm run paste:semantics` — generated inline emphasis/spacing/boundary matrix (2,310 cases across Markdown and AsciiDoc), generated `rowspan`/`colspan` coordinate grids (140 cases), all 25 direct reader-to-writer routes, and real CodeMirror `EditorState` insertion boundaries. Both suites run in Quality CI (`App-free safety`).
+3. `npm run preview:dom` — isolated headless Chromium verification of sanitized preview output, including contextual rich-paste cases.
+4. `npm test -- --only paste` — isolated native Tauri/WebView2 UI suite (`scripts/rich-paste-test.mjs`) for `Ctrl+V`, `Ctrl+Shift+V`, undo, saved/inferred destinations, multiple selections, Find/Replace isolation, and async image paste.
+
+To add a producer-agnostic generated test case:
+
+- Build the input synthetically in `scripts/paste-semantics-test.mjs` (no captured user content or external URLs) by extending a dimension array or adding an invariant section.
+- Assert against an independent oracle (rendered DOM text + style signature, expanded coordinate grid, target parser tree, or real CodeMirror transaction) rather than round-tripping through the reader under test.
+- When a generated case fails, reduce it to a minimal targeted regression in `scripts/paste-convert-test.mjs` alongside the fix.
+
 ## npm command inventory
 
 The command names below correspond directly to `package.json`. Scripts also carry
@@ -180,6 +195,7 @@ here with its public purpose and, for owner sessions, to the private catalog.
 | `npm run prose:phase:unit` | `node scripts/prose-phase-unit.mjs` |
 | `npm run typewriter` | `node scripts/typewriter-test.mjs` |
 | `npm run paste:convert` | `node scripts/paste-convert-test.mjs` |
+| `npm run paste:semantics` | `node scripts/paste-semantics-test.mjs` — generated inline emphasis/spacing matrix (2,310 cases), table coordinate grids (140 cases), 25 direct routes, and real CodeMirror insertion boundaries |
 | `npm run paste` | `node scripts/rich-paste-test.mjs` |
 | `npm run asciidoc` | `node scripts/asciidoc-test.mjs` |
 | `npm run asciidoc:export:unit` | `node scripts/asciidoc-export-unit.mjs` |

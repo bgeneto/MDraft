@@ -157,6 +157,14 @@ const SUITES = [
     script: "paste-convert-test.mjs",
   },
   {
+    // Generated emphasis/table semantic grids, 25 direct routes, and real
+    // CodeMirror insertion boundary checks — no application.
+    id: "paste-semantics",
+    title: "Rich paste semantic matrix (unit)",
+    kind: "node",
+    script: "paste-semantics-test.mjs",
+  },
+  {
     // The AsciiDoc -> HTML step every pandoc export uses. Pure Asciidoctor and
     // AsciiMath, no DOM and no application; this is where the unset-attribute,
     // conditional and include rules are pinned.
