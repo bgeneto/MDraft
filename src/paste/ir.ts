@@ -9,11 +9,14 @@ export type Align = "left" | "center" | "right" | null;
 export const MAX_PASTE_NODES = 20_000;
 export class PasteComplexityError extends Error {}
 
+export type MathSyntax = "tex" | "typst";
+
 export type Inline =
   | { kind: "text"; value: string }
   | { kind: "strong"; children: Inline[] }
   | { kind: "em"; children: Inline[] }
   | { kind: "strike"; children: Inline[] }
+  | { kind: "mark"; children: Inline[] }
   | { kind: "code"; value: string }
   | { kind: "link"; href: string; title?: string; children: Inline[] }
   | {
@@ -24,7 +27,7 @@ export type Inline =
       width?: number;
       height?: number;
     }
-  | { kind: "math"; tex: string; display?: boolean }
+  | { kind: "math"; tex: string; display?: boolean; syntax?: MathSyntax; raw?: string }
   | { kind: "break" }
   | { kind: "sup"; children: Inline[] }
   | { kind: "sub"; children: Inline[] };
@@ -68,7 +71,7 @@ export type Block =
       layout?: TableRowLayout[];
     }
   | { kind: "rule" }
-  | { kind: "math"; tex: string };
+  | { kind: "math"; tex: string; syntax?: MathSyntax; raw?: string };
 
 export interface Fragment {
   blocks: Block[];
@@ -150,13 +153,14 @@ export function trimBlocks(blocks: Block[]): Block[] {
   );
 }
 
-type MarkKind = "strong" | "em" | "strike" | "sup" | "sub";
+type MarkKind = "strong" | "em" | "strike" | "mark" | "sup" | "sub";
 
 function isMark(node: Inline): node is Extract<Inline, { kind: MarkKind }> {
   return (
     node.kind === "strong" ||
     node.kind === "em" ||
     node.kind === "strike" ||
+    node.kind === "mark" ||
     node.kind === "sup" ||
     node.kind === "sub"
   );

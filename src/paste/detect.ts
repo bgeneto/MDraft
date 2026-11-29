@@ -499,21 +499,73 @@ function carriesMarkdown(text: string): boolean {
   return scoreMarkdown(text) > 0 || /^ {0,3}(?:`{3,}|~{3,})/m.test(text);
 }
 
-/** Source editors may add an HTML flavour without changing the copied text. */
-function isLatexClipboardSource(text: string, html: string | null): boolean {
-  if (/\\(?:[A-Za-z@]+|[^\r\n])/.test(text)) return true;
-  if (/\${1,2}[^$\r\n]+\${1,2}/.test(text)) return true;
-  if (!html) return false;
-  // A token-only selection from a syntax highlighter may lack a `pre` wrapper
-  // and any command name. Keep its TeX punctuation when the HTML has no actual
-  // rich structure to convert.
-  if (/<(?:a|b|strong|em|i|u|s|del|h[1-6]|ul|ol|li|blockquote|table|tr|td|th)\b/i.test(html))
-    return false;
-  if (/[#$%&_^{}~]/.test(text)) return true;
+const RICH_HTML_STRUCTURE =
+  /<(?:a|b|strong|em|i|u|s|del|strike|mark|h[1-6]|ul|ol|li|blockquote|table|tr|td|th|img|sup|sub|math)\b/i;
+
+function isPreformattedHtml(html: string): boolean {
   return (
     /^\s*(?:<meta\b[^>]*>\s*)*<(?:pre|code)\b/i.test(html) ||
     /\bwhite-space\s*:\s*pre(?:-wrap)?\b/i.test(html)
   );
+}
+
+function normalizeWs(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+function plainOfHtml(html: string): string {
+  return normalizeWs(
+    html
+      .replace(/<(script|style|template)[\s\S]*?<\/\1>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&nbsp;/gi, " ")
+      .replace(/&amp;/gi, "&")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&quot;/gi, '"'),
+  );
+}
+
+function plainOfMarkdown(markdown: string): string {
+  return normalizeWs(
+    markdown
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/\\([\\`*_{}[\]()#+\-.!~>])/g, "$1")
+      .replace(/^ {0,3}#{1,6}\s+/gm, "")
+      .replace(/(\*\*|__|~~|==|\*|_)(?=\S)(.+?)(?<=\S)\1/g, "$2")
+      .replace(/`([^`]+)`/g, "$1"),
+  );
+}
+
+/** Source editors may add an HTML flavour without changing the copied text. */
+function isLatexClipboardSource(text: string, html: string | null): boolean {
+  const richHtml = Boolean(html && RICH_HTML_STRUCTURE.test(html));
+  // Rich formatted HTML prose (e.g. bold label + Windows path `C:\Temp\a.txt`
+  // or bold label + inline `$x^2$`) should convert as HTML unless the plain
+  // text itself is unmistakably a LaTeX source document/snippet.
+  if (richHtml) return scoreLatex(text) >= 4;
+  if (/\\(?:[A-Za-z@]+|[^\r\n])/.test(text)) return true;
+  if (/\${1,2}[^$\r\n]+\${1,2}/.test(text)) return true;
+  if (!html) return false;
+  if (/[#$%&_^{}~]/.test(text)) return true;
+  return isPreformattedHtml(html);
+}
+
+/**
+ * Plain text that starts with `# Title` may be rendered prose copied from a
+ * web page (`<p><strong># Signal</strong></p>`) rather than Markdown source
+ * when the HTML carries rich formatting for the same visible text.
+ */
+function isAmbiguousRenderedHeading(text: string, html: string | null): boolean {
+  if (!html || !RICH_HTML_STRUCTURE.test(html) || isPreformattedHtml(html)) return false;
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.includes("\n")) return false;
+  if (!/^#{1,6}\s+\S/.test(trimmed)) return false;
+  if (plainOfHtml(html) !== normalizeWs(trimmed)) return false;
+  // If the text carries any second Markdown construct, treat it as source.
+  const withoutHeading = trimmed.replace(/^#{1,6}\s+/, "");
+  return !carriesMarkdown(withoutHeading);
 }
 
 /**
@@ -566,19 +618,36 @@ export function chooseSource(
     : ((typed?.language === "latex" ? null : typed?.language) ??
       (carriesMarkdown(text) ? "markdown" : null));
 
-  if (detected) {
+  if (detected && !(detected === "markdown" && isAmbiguousRenderedHeading(text, payload.html))) {
     return { source: detected, native: detected === destination, fromText: true };
   }
 
-  if (payload.html && payload.html.trim() !== "") {
-    return { source: "html", native: false, fromText: false };
-  }
-  if (payload.markdown && payload.markdown.trim() !== "") {
+  const hasHtml = Boolean(payload.html && payload.html.trim() !== "");
+  const hasMarkdown = Boolean(payload.markdown && payload.markdown.trim() !== "");
+
+  // When both `text/html` and explicit `text/markdown` exist, prefer explicit
+  // Markdown if HTML is plain wrapper markup of the same visible text while
+  // Markdown carries formatting the plain version cannot preserve.
+  if (
+    hasMarkdown &&
+    (!hasHtml ||
+      (!RICH_HTML_STRUCTURE.test(payload.html ?? "") &&
+        carriesMarkdown(payload.markdown ?? "") &&
+        plainOfHtml(payload.html ?? "") === plainOfMarkdown(payload.markdown ?? "")))
+  ) {
+    const mdText = payload.markdown ?? "";
+    const richerSameContent =
+      payload.text !== null &&
+      payload.text !== mdText &&
+      plainOfMarkdown(mdText) === normalizeWs(payload.text);
     return {
       source: "markdown",
-      native: destination === "markdown" && payload.text !== null,
+      native: destination === "markdown" && payload.text !== null && !richerSameContent,
       fromText: false,
     };
+  }
+  if (hasHtml) {
+    return { source: "html", native: false, fromText: false };
   }
   return { source: "plain", native: true, fromText: false };
 }

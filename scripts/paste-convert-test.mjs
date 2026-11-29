@@ -40,7 +40,10 @@ import {
 } from "../src/math-delimiters.ts";
 import { readMarkdown } from "../src/paste/read-markdown.ts";
 import { readHtml } from "../src/paste/read-html.ts";
+import { readAsciidoc } from "../src/paste/read-asciidoc.ts";
+import { readTypst } from "../src/paste/read-typst.ts";
 import { readLatex } from "../src/paste/read-latex.ts";
+import { translateTexToTypst, translateTypstToTex } from "../src/paste/math.ts";
 import { renderMarkdown } from "../src/paste/render-markdown.ts";
 import { renderTypst } from "../src/paste/render-typst.ts";
 import { renderAsciidoc } from "../src/paste/render-asciidoc.ts";
@@ -1953,6 +1956,313 @@ console.log("\n=== contextual writing: emphasis, escaping, code and LaTeX compat
       verbatimEnd?.text.includes("last"),
     "LaTeX code block containing \\end{verbatim} avoids premature environment close",
     verbatimEnd?.text,
+  );
+}
+
+console.log("\n=== clipboard priority, readers and math preservation ===");
+{
+  const tagTexts = (dom, tag) => htmlNodes(dom, tag).map((node) => htmlText(node).trim());
+
+  // Clipboard representation priority and conflict controls.
+  const mdLinkTransport = await planPaste(
+    payload(null, "Label", "[Label](https://example.test/)"),
+    "markdown",
+  );
+  check(
+    mdLinkTransport?.source === "markdown" &&
+      mdLinkTransport.text === "[Label](https://example.test/)",
+    "explicit text/markdown wins over plain label for the same content",
+    JSON.stringify(mdLinkTransport),
+  );
+  const richerMime = await planPaste(payload("<p>A Label</p>", "A Label", "A **Label**"), "latex");
+  check(
+    richerMime?.source === "markdown" && richerMime.text.includes("\\textbf{Label}"),
+    "explicit text/markdown beats unformatted wrapper HTML of the same text",
+    JSON.stringify(richerMime),
+  );
+  const latexWindowsPath = await planPaste(
+    payload("<p><strong>File:</strong> C:\\Temp\\draft.txt</p>", "File: C:\\Temp\\draft.txt"),
+    "latex",
+  );
+  check(
+    latexWindowsPath?.source === "html" &&
+      latexWindowsPath.text.includes("\\textbf{File:}") &&
+      latexWindowsPath.text.includes("\\textbackslash{}"),
+    "rich HTML with a Windows path converts instead of dropping formatting as LaTeX source",
+    JSON.stringify(latexWindowsPath),
+  );
+  const latexRichMath = await planPaste(
+    payload("<p><strong>Area:</strong> $x^2$.</p>", "Area: $x^2$."),
+    "latex",
+  );
+  check(
+    latexRichMath?.source === "html" &&
+      latexRichMath.text.includes("\\textbf{Area:}") &&
+      latexRichMath.text.includes("$x^2$"),
+    "rich HTML with inline math converts and keeps both emphasis and formula",
+    JSON.stringify(latexRichMath),
+  );
+  const latexCodeControl = await planPaste(
+    payload("<pre><code>\\textbf{Source}</code></pre>", "\\textbf{Source}"),
+    "latex",
+  );
+  check(
+    latexCodeControl?.source === "latex" &&
+      !latexCodeControl.converted &&
+      latexCodeControl.text === "\\textbf{Source}",
+    "highlighted LaTeX code snippet stays native LaTeX source",
+    JSON.stringify(latexCodeControl),
+  );
+  const renderedHash = await planPaste(
+    payload("<p><strong># Signal</strong></p>", "# Signal"),
+    "typst",
+  );
+  check(
+    renderedHash?.source === "html" && renderedHash.text === "*\\# Signal*",
+    "rendered bold '# Signal' converts from HTML instead of becoming a Markdown heading",
+    JSON.stringify(renderedHash),
+  );
+
+  // Markdown reader aligned with preview extensions, entities, inline/nested HTML.
+  const mdEntity = await planPaste(payload(null, null, "A &copy; and &#xE9;."), "html");
+  check(
+    htmlText(parseFragment(mdEntity?.text ?? "")).trim() === "A © and é.",
+    "Markdown reader decodes named and numeric HTML entities",
+    mdEntity?.text,
+  );
+  const mdInlineTag = await planPaste(
+    payload(null, null, "H<sub>2</sub>O and <kbd>Enter</kbd>."),
+    "html",
+  );
+  const mdInlineDom = parseFragment(mdInlineTag?.text ?? "");
+  check(
+    JSON.stringify(tagTexts(mdInlineDom, "sub")) === '["2"]' &&
+      htmlText(mdInlineDom).trim() === "H2O and Enter.",
+    "Markdown reader preserves paired inline HTML tags",
+    mdInlineTag?.text,
+  );
+  const mdInlineList = await planPaste(payload(null, null, "- H<sub>2</sub>O"), "html");
+  check(
+    JSON.stringify(tagTexts(parseFragment(mdInlineList?.text ?? ""), "sub")) === '["2"]',
+    "Markdown reader preserves inline HTML tags inside lists",
+    mdInlineList?.text,
+  );
+  const mdHighlight = await planPaste(payload(null, null, "This is ==marked==."), "html");
+  check(
+    JSON.stringify(tagTexts(parseFragment(mdHighlight?.text ?? ""), "mark")) === '["marked"]',
+    "Markdown reader preserves ==highlight== as <mark>",
+    mdHighlight?.text,
+  );
+  const mdFootnote = await planPaste(
+    payload(null, null, "Text[^1].\n\n[^1]: Footnote body."),
+    "html",
+  );
+  check(
+    htmlText(parseFragment(mdFootnote?.text ?? "")).includes("Footnote body"),
+    "Markdown reader preserves cited footnote definitions",
+    mdFootnote?.text,
+  );
+  const mdNestedHtml = await planPaste(
+    payload(null, null, "> <p>A <strong>detail</strong></p>\n>\n> After."),
+    "html",
+  );
+  const mdNestedText = htmlText(parseFragment(mdNestedHtml?.text ?? ""));
+  check(
+    mdNestedText.includes("detail") && mdNestedText.includes("After."),
+    "Markdown reader preserves HTML blocks nested inside blockquotes",
+    mdNestedHtml?.text,
+  );
+
+  // HTML math across split inline spans.
+  const splitSpanMath = await planPaste(
+    payload("<p>Area: <span>$</span><b>x</b><span>^2$</span>.</p>"),
+    "markdown",
+  );
+  check(
+    JSON.stringify(
+      renderChunks(splitSpanMath?.text ?? "", { math: true }).maths.map((m) => m.body),
+    ) === '["x^2"]',
+    "HTML reader recognizes inline math split across sibling spans",
+    splitSpanMath?.text,
+  );
+
+  // Formula translation and original-expression preservation.
+  const cubeRoot = translateTexToTypst("\\sqrt[3]{x}");
+  check(
+    cubeRoot.exact && cubeRoot.text === "root(3, x)",
+    "TeX indexed root translates to Typst root(3, x)",
+    JSON.stringify(cubeRoot),
+  );
+  const quotedMathText = translateTexToTypst('\\text{a "b"}');
+  check(
+    quotedMathText.exact && quotedMathText.text === '"a \\"b\\""',
+    "TeX \\text with quotes escapes inner quotes for Typst",
+    JSON.stringify(quotedMathText),
+  );
+  const prOp = translateTexToTypst("\\Pr(X > x)");
+  check(
+    prOp.exact && prOp.text === 'op("Pr")(X > x)',
+    "TeX \\Pr operator translates cleanly to Typst",
+    JSON.stringify(prOp),
+  );
+  const unknownTexMath = await planPaste(
+    payload("<p>Matrix: $\\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}$.</p>"),
+    "typst",
+  );
+  check(
+    unknownTexMath?.text.includes("#raw(") &&
+      unknownTexMath.text.includes("pmatrix") &&
+      unknownTexMath.notices.some((note) => note.includes("original TeX")),
+    "untranslatable TeX math keeps original source and reports a notice in Typst",
+    JSON.stringify(unknownTexMath),
+  );
+  const typstFrac = translateTypstToTex("frac(x, y)");
+  check(
+    typstFrac.exact && typstFrac.text === "\\frac{x}{y}",
+    "Typst frac(x, y) translates to TeX \\frac{x}{y}",
+    JSON.stringify(typstFrac),
+  );
+  const unsupportedTypstMath = await readTypst("Matrix $mat(1, 2; 3, 4)$ here.");
+  const typstMathNode =
+    unsupportedTypstMath[0]?.kind === "paragraph"
+      ? unsupportedTypstMath[0].children.find((n) => n.kind === "math")
+      : null;
+  check(
+    typstMathNode?.kind === "math" && typstMathNode.syntax === "typst",
+    "unsupported Typst math keeps its syntax tag as typst",
+    JSON.stringify(typstMathNode),
+  );
+  check(
+    renderMarkdown(unsupportedTypstMath).includes("`mat(1, 2; 3, 4)`") &&
+      renderTypst(unsupportedTypstMath).includes("$mat(1, 2; 3, 4)$"),
+    "unsupported Typst math stays intact in Typst and preserves original source in Markdown",
+    JSON.stringify({
+      md: renderMarkdown(unsupportedTypstMath),
+      typst: renderTypst(unsupportedTypstMath),
+    }),
+  );
+
+  // AsciiDoc reader coverage.
+  const adocRich = parseFragment(
+    renderHtmlFragment(readAsciidoc("= Audit\n\nA __word__ and ^2^ and ~3~.")),
+  );
+  check(
+    JSON.stringify(tagTexts(adocRich, "em")) === '["word"]' &&
+      JSON.stringify(tagTexts(adocRich, "sup")) === '["2"]' &&
+      JSON.stringify(tagTexts(adocRich, "sub")) === '["3"]',
+    "AsciiDoc reader reads unconstrained italic, superscript and subscript",
+    renderHtmlFragment(readAsciidoc("= Audit\n\nA __word__ and ^2^ and ~3~.")),
+  );
+  const adocTable = parseFragment(
+    renderHtmlFragment(readAsciidoc('[cols="2*"]\n|===\n| A\\|B | C\n|===')),
+  );
+  check(
+    JSON.stringify(renderedGrid(adocTable)) === '[["A|B","C"]]',
+    "AsciiDoc reader keeps escaped pipes inside table cells",
+    JSON.stringify(renderedGrid(adocTable)),
+  );
+  const adocNested = parseFragment(
+    renderHtmlFragment(readAsciidoc("* Parent\n** Child\n* Sibling")),
+  );
+  check(
+    htmlNodes(adocNested, "ul").length === 2,
+    "AsciiDoc reader preserves nested list depth",
+    renderHtmlFragment(readAsciidoc("* Parent\n** Child\n* Sibling")),
+  );
+  const adocBreak = parseFragment(renderHtmlFragment(readAsciidoc("First +\nSecond")));
+  check(
+    htmlNodes(adocBreak, "br").length === 1,
+    "AsciiDoc reader preserves hard line breaks",
+    renderHtmlFragment(readAsciidoc("First +\nSecond")),
+  );
+  const adocEntity = parseFragment(renderHtmlFragment(readAsciidoc("A &copy; and \\*word*.")));
+  check(
+    htmlText(adocEntity).trim() === "A © and *word*.",
+    "AsciiDoc reader decodes entities and backslash escapes",
+    htmlText(adocEntity).trim(),
+  );
+
+  // Typst reader coverage.
+  const typstMathBlocks = await readTypst("= Audit\n\nArea $x^2$ and $frac(x, y)$.");
+  const typstFormulas = typstMathBlocks.flatMap((b) =>
+    b.kind === "paragraph" ? b.children.filter((n) => n.kind === "math").map((n) => n.tex) : [],
+  );
+  check(
+    JSON.stringify(typstFormulas) === '["x^2","\\\\frac{x}{y}"]',
+    "Typst reader translates supported Typst math to TeX",
+    JSON.stringify(typstFormulas),
+  );
+  const typstCols = parseFragment(
+    renderHtmlFragment(await readTypst("#table(columns: (1fr, 2fr), [A], [B], [C], [D])")),
+  );
+  check(
+    JSON.stringify(renderedGrid(typstCols)) === '[["A","B"],["C","D"]]',
+    "Typst reader counts columns specified as an array",
+    JSON.stringify(renderedGrid(typstCols)),
+  );
+  const typstUnicode = parseFragment(renderHtmlFragment(await readTypst("A \\u{00E9}.")));
+  check(
+    htmlText(typstUnicode).trim() === "A é.",
+    "Typst reader decodes \\u{...} Unicode escapes",
+    htmlText(typstUnicode).trim(),
+  );
+  const typstFigure = parseFragment(
+    renderHtmlFragment(await readTypst("#figure([Important], caption: [Caption])")),
+  );
+  check(
+    htmlText(typstFigure).includes("Important") && htmlText(typstFigure).includes("Caption"),
+    "Typst reader preserves non-image #figure content and caption",
+    htmlText(typstFigure),
+  );
+
+  // LaTeX reader coverage.
+  const latexEscCell = parseFragment(
+    renderHtmlFragment(readLatex("\\begin{tabular}{ll}\nA\\&B & C \\\\\n\\end{tabular}")),
+  );
+  check(
+    JSON.stringify(renderedGrid(latexEscCell)) === '[["A&B","C"]]',
+    "LaTeX reader keeps escaped \\& inside tabular cells",
+    JSON.stringify(renderedGrid(latexEscCell)),
+  );
+  const latexOptHeading = parseFragment(
+    renderHtmlFragment(readLatex("\\section[Short]{Full}\n\nBody")),
+  );
+  check(
+    JSON.stringify(tagTexts(latexOptHeading, "h1")) === '["Full"]',
+    "LaTeX reader skips optional short titles on section commands",
+    renderHtmlFragment(readLatex("\\section[Short]{Full}\n\nBody")),
+  );
+  const latexNestedList = parseFragment(
+    renderHtmlFragment(
+      readLatex(
+        "\\begin{itemize}\n\\item Parent\n\\begin{itemize}\n\\item Child\n\\end{itemize}\n\\item Sibling\n\\end{itemize}",
+      ),
+    ),
+  );
+  check(
+    htmlNodes(latexNestedList, "ul").length === 2,
+    "LaTeX reader preserves nested itemize environments",
+    renderHtmlFragment(
+      readLatex(
+        "\\begin{itemize}\n\\item Parent\n\\begin{itemize}\n\\item Child\n\\end{itemize}\n\\item Sibling\n\\end{itemize}",
+      ),
+    ),
+  );
+  const latexFloatCaption = parseFragment(
+    renderHtmlFragment(
+      readLatex(
+        "\\begin{table}\n\\begin{tabular}{l}A \\\\\n\\end{tabular}\n\\caption{Keep this caption}\n\\end{table}",
+      ),
+    ),
+  );
+  check(
+    htmlText(latexFloatCaption).includes("Keep this caption"),
+    "LaTeX reader preserves table float captions",
+    renderHtmlFragment(
+      readLatex(
+        "\\begin{table}\n\\begin{tabular}{l}A \\\\\n\\end{tabular}\n\\caption{Keep this caption}\n\\end{table}",
+      ),
+    ),
   );
 }
 

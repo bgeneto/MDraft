@@ -44,6 +44,9 @@ function renderInline(rawNodes: readonly Inline[]): string {
       case "strike":
         out += `<s>${renderInline(node.children)}</s>`;
         break;
+      case "mark":
+        out += `<mark>${renderInline(node.children)}</mark>`;
+        break;
       case "code":
         out += `<code>${escapeHtml(node.value)}</code>`;
         break;
@@ -58,7 +61,10 @@ function renderInline(rawNodes: readonly Inline[]): string {
         break;
       }
       case "math":
-        out += mathHtml(node.tex, node.display === true);
+        out +=
+          node.syntax === "typst"
+            ? `<code>${escapeHtml(node.raw ?? node.tex)}</code>`
+            : mathHtml(node.tex, node.display === true);
         break;
       case "break":
         out += "<br>";
@@ -162,7 +168,9 @@ function renderBlocks(blocks: readonly Block[]): string {
         case "rule":
           return "<hr>";
         case "math":
-          return `<div class="math-display">${mathHtml(block.tex, true)}</div>`;
+          return block.syntax === "typst"
+            ? `<pre><code class="language-typst">${escapeHtml(block.raw ?? block.tex)}</code></pre>`
+            : `<div class="math-display">${mathHtml(block.tex, true)}</div>`;
       }
     })
     .filter((value) => value !== "")

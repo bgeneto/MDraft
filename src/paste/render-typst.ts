@@ -2,8 +2,13 @@
 
 import type { Align, Block, Inline, PasteList, PasteTable } from "./ir.ts";
 import { listNumbers, prepareEmphasisInline, tableRows } from "./ir.ts";
-import { texToTypstMath } from "./math.ts";
+import { translateTexToTypst } from "./math.ts";
 import { typstString } from "../image-syntax.ts";
+
+export interface RenderTypstOptions {
+  /** Called when a formula cannot be proven equivalent and keeps its TeX source. */
+  report?: (notice: string) => void;
+}
 
 function escapeText(value: string): string {
   return value
@@ -75,7 +80,11 @@ function canUseDelimiter(
   return leftOk && rightOk;
 }
 
-function renderInline(rawNodes: readonly Inline[], inTable = false): string {
+function renderInline(
+  rawNodes: readonly Inline[],
+  inTable = false,
+  options: RenderTypstOptions = {},
+): string {
   const nodes = prepareEmphasisInline(rawNodes);
   let out = "";
   let prevDelimiter: string | null = null;
@@ -93,7 +102,7 @@ function renderInline(rawNodes: readonly Inline[], inTable = false): string {
         break;
       case "strong": {
         const innerVisible = node.children.map(nodeVisibleText).join("");
-        const body = renderInline(node.children, inTable);
+        const body = renderInline(node.children, inTable, options);
         if (!body) break;
         if (
           canUseDelimiter("*", innerVisible, prevVisible, nextVisible, prevDelimiter, nextDelimiter)
@@ -107,7 +116,7 @@ function renderInline(rawNodes: readonly Inline[], inTable = false): string {
       }
       case "em": {
         const innerVisible = node.children.map(nodeVisibleText).join("");
-        const body = renderInline(node.children, inTable);
+        const body = renderInline(node.children, inTable, options);
         if (!body) break;
         if (
           canUseDelimiter("_", innerVisible, prevVisible, nextVisible, prevDelimiter, nextDelimiter)
@@ -120,15 +129,20 @@ function renderInline(rawNodes: readonly Inline[], inTable = false): string {
         break;
       }
       case "strike": {
-        const body = renderInline(node.children, inTable);
+        const body = renderInline(node.children, inTable, options);
         out += body ? `#strike[${body}]` : "";
+        break;
+      }
+      case "mark": {
+        const body = renderInline(node.children, inTable, options);
+        out += body ? `#highlight[${body}]` : "";
         break;
       }
       case "code":
         out += rawSpan(node.value);
         break;
       case "link": {
-        const body = renderInline(node.children, inTable) || escapeText(node.href);
+        const body = renderInline(node.children, inTable, options) || escapeText(node.href);
         out += `#link("${typstString(node.href)}")[${body}]`;
         break;
       }
@@ -143,19 +157,32 @@ function renderInline(rawNodes: readonly Inline[], inTable = false): string {
         }
         break;
       }
-      case "math":
-        out += `$${texToTypstMath(node.tex)}$`;
+      case "math": {
+        if (node.syntax === "typst") {
+          out += `$${node.raw ?? node.tex}$`;
+          break;
+        }
+        const translated = translateTexToTypst(node.tex);
+        if (translated.exact) {
+          out += `$${translated.text}$`;
+        } else {
+          options.report?.(
+            "A formula could not be translated cleanly to Typst; kept its original TeX source.",
+          );
+          out += `#raw("${typstString(node.tex)}")`;
+        }
         break;
+      }
       case "break":
         out += " \\\n";
         break;
       case "sup": {
-        const body = renderInline(node.children, inTable);
+        const body = renderInline(node.children, inTable, options);
         out += body ? `#super[${body}]` : "";
         break;
       }
       case "sub": {
-        const body = renderInline(node.children, inTable);
+        const body = renderInline(node.children, inTable, options);
         out += body ? `#sub[${body}]` : "";
         break;
       }
@@ -165,7 +192,7 @@ function renderInline(rawNodes: readonly Inline[], inTable = false): string {
   return out;
 }
 
-function renderList(block: PasteList): string {
+function renderList(block: PasteList, options: RenderTypstOptions): string {
   const numbers = block.ordered ? listNumbers(block) : [];
   const explicit =
     block.ordered &&
@@ -174,7 +201,7 @@ function renderList(block: PasteList): string {
       block.items.some((item) => item.value !== undefined));
   const bodies = block.items.map((item) => {
     const task = item.task === "done" ? "☑ " : item.task === "todo" ? "☐ " : "";
-    return task + renderBlocks(item.blocks).trim();
+    return task + renderBlocks(item.blocks, options).trim();
   });
   if (numbers.some((number) => number < 0)) {
     // Typst rejects negative enum counters. Keep the labels visible in both
@@ -213,7 +240,7 @@ function alignment(align: Align): string {
   return align ?? "left";
 }
 
-function renderTable(block: PasteTable): string {
+function renderTable(block: PasteTable, options: RenderTypstOptions): string {
   const columns = Math.max(block.header?.length ?? 0, ...block.rows.map((row) => row.length), 1);
   const parts: string[] = [`columns: ${columns}`];
   if (block.align.some((value) => value !== null)) {
@@ -221,7 +248,7 @@ function renderTable(block: PasteTable): string {
       `align: (${Array.from({ length: columns }, (_unused, index) => alignment(block.align[index] ?? null)).join(", ")})`,
     );
   }
-  const cell = (nodes: readonly Inline[]) => `[${renderInline(nodes, true)}]`;
+  const cell = (nodes: readonly Inline[]) => `[${renderInline(nodes, true, options)}]`;
   if (block.layout) {
     const rows = tableRows(block);
     const header: string[] = [];
@@ -260,35 +287,45 @@ function renderTable(block: PasteTable): string {
   return block.caption ? `#figure(${table}, caption: ${cell(block.caption)})` : `#${table}`;
 }
 
-function renderBlocks(blocks: readonly Block[]): string {
+function renderBlocks(blocks: readonly Block[], options: RenderTypstOptions): string {
   return blocks
     .map((block) => {
       switch (block.kind) {
         case "paragraph":
-          return renderInline(block.children);
+          return renderInline(block.children, false, options);
         case "heading":
-          return `${"=".repeat(Math.min(6, Math.max(1, block.level)))} ${renderInline(block.children)}`;
+          return `${"=".repeat(Math.min(6, Math.max(1, block.level)))} ${renderInline(block.children, false, options)}`;
         case "list":
-          return renderList(block);
+          return renderList(block, options);
         case "quote":
-          return `#quote(block: true)[\n${renderBlocks(block.blocks)}\n]`;
+          return `#quote(block: true)[\n${renderBlocks(block.blocks, options)}\n]`;
         case "code": {
           const fence = codeFence(block.text);
           const language = (block.language ?? "").replace(/[^\w+-]/g, "");
           return `${fence}${language}\n${block.text}\n${fence}`;
         }
         case "table":
-          return renderTable(block);
+          return renderTable(block, options);
         case "rule":
           return "#line(length: 100%)";
-        case "math":
-          return `$ ${texToTypstMath(block.tex)} $`;
+        case "math": {
+          if (block.syntax === "typst") {
+            return `$ ${block.raw ?? block.tex} $`;
+          }
+          const translated = translateTexToTypst(block.tex);
+          if (translated.exact) return `$ ${translated.text} $`;
+          options.report?.(
+            "A formula could not be translated cleanly to Typst; kept its original TeX source.",
+          );
+          const fence = codeFence(block.tex);
+          return `${fence}tex\n${block.tex}\n${fence}`;
+        }
       }
     })
     .filter((value) => value.trim() !== "")
     .join("\n\n");
 }
 
-export function renderTypst(blocks: readonly Block[]): string {
-  return renderBlocks(blocks).trim();
+export function renderTypst(blocks: readonly Block[], options: RenderTypstOptions = {}): string {
+  return renderBlocks(blocks, options).trim();
 }

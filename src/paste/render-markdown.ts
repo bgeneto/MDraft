@@ -285,8 +285,21 @@ function renderInlineNodes(
         break;
       }
       case "math":
-        piece = node.display ? `\n\n$$\n${node.tex}\n$$\n\n` : `$${node.tex}$`;
+        if (node.syntax === "typst") {
+          piece = codeSpan(node.raw ?? node.tex);
+        } else {
+          piece = node.display ? `\n\n$$\n${node.tex}\n$$\n\n` : `$${node.tex}$`;
+        }
         break;
+      case "mark": {
+        const inner = renderInlineNodes(
+          node.children,
+          { ...ctx, leftBoundary: ">", rightBoundary: "<", outerDelimiterChar: null },
+          false,
+        );
+        piece = `<mark>${inner.text}</mark>`;
+        break;
+      }
       case "break":
         piece = "\\\n";
         break;
@@ -453,6 +466,11 @@ export function renderBlocks(
         case "rule":
           return "---";
         case "math":
+          if (block.syntax === "typst") {
+            const raw = block.raw ?? block.tex;
+            const fence = codeFence(raw);
+            return `${fence}typst\n${raw}\n${fence}`;
+          }
           return `$$\n${block.tex}\n$$`;
       }
     })

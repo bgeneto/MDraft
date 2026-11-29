@@ -368,24 +368,26 @@ export async function planPaste(
     await resolveImages(blocks, options, notices);
     blocks = trimBlocks(blocks);
 
+    const reported = new Set<string>();
+    const reportOnce = (note: string) => {
+      if (!reported.has(note)) {
+        reported.add(note);
+        notices.push(note);
+      }
+    };
+
     let text: string;
     if (destination === "markdown") {
       text = renderMarkdown(blocks, { context: options.context });
     } else if (destination === "typst") {
-      text = renderTypst(blocks);
+      text = renderTypst(blocks, { report: reportOnce });
     } else if (destination === "asciidoc") {
       text = renderAsciidoc(blocks);
     } else if (destination === "latex") {
       const packages = options.documentText ? detectLatexPackages(options.documentText) : undefined;
-      const reported = new Set<string>();
       text = renderLatex(blocks, {
         packages,
-        report: (note) => {
-          if (!reported.has(note)) {
-            reported.add(note);
-            notices.push(note);
-          }
-        },
+        report: reportOnce,
       });
     } else {
       text = renderHtmlFragment(blocks);

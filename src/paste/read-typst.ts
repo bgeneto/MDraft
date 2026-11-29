@@ -10,6 +10,7 @@
 
 import type { Align, Block, Inline, ListItem } from "./ir.ts";
 import { inlineText, trimBlocks } from "./ir.ts";
+import { translateTypstToTex } from "./math.ts";
 
 type AnyNode = any;
 
@@ -60,6 +61,17 @@ function unquote(value: string): string {
     return trimmed.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
   }
   return trimmed;
+}
+
+function decodeEscape(raw: string): string {
+  const unicode = /^\\u\{([0-9a-fA-F]{1,6})\}$/.exec(raw);
+  if (unicode) {
+    const codePoint = Number.parseInt(unicode[1], 16);
+    if (Number.isInteger(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff) {
+      return String.fromCodePoint(codePoint);
+    }
+  }
+  return raw.replace(/^\\/, "");
 }
 
 function commandName(cursor: Cursor, node: AnyNode): string {
@@ -114,6 +126,14 @@ function inlineFromContent(cursor: Cursor, block: AnyNode): Inline[] {
   return markup ? inlinesFrom(cursor, markup) : [];
 }
 
+function mathFromTypst(rawMath: string, display: boolean): Inline {
+  const translated = translateTypstToTex(rawMath);
+  if (translated.exact) {
+    return { kind: "math", tex: translated.text, display, syntax: "tex", raw: rawMath };
+  }
+  return { kind: "math", tex: rawMath, display, syntax: "typst", raw: rawMath };
+}
+
 function inlineFromFunc(cursor: Cursor, node: AnyNode): Inline[] {
   const command = commandName(cursor, node);
   if (command === "link") {
@@ -137,10 +157,11 @@ function inlineFromFunc(cursor: Cursor, node: AnyNode): Inline[] {
       },
     ];
   }
-  const wrappers: Record<string, "strong" | "em" | "strike" | "sup" | "sub"> = {
+  const wrappers: Record<string, "strong" | "em" | "strike" | "mark" | "sup" | "sub"> = {
     strong: "strong",
     emph: "em",
     strike: "strike",
+    highlight: "mark",
     super: "sup",
     sub: "sub",
   };
@@ -150,6 +171,8 @@ function inlineFromFunc(cursor: Cursor, node: AnyNode): Inline[] {
     if (content) return [{ kind: wrapper, children: inlineFromContent(cursor, content) }];
   }
   if (command === "raw") {
+    const text = positionalString(cursor, node, "text");
+    if (text !== null) return [{ kind: "code", value: text }];
     const content = contentBlocks(node)[0];
     if (content) return [{ kind: "code", value: inlineText(inlineFromContent(cursor, content)) }];
   }
@@ -175,14 +198,14 @@ function inlineOne(cursor: Cursor, entry: AnyNode): Inline[] {
     const match = /^(`+)([\s\S]*?)\1$/.exec(raw);
     out.push({ kind: "code", value: match ? match[2].trim() : raw });
   } else if (name === "Equation") {
-    const tex = slice(cursor, entry)
+    const rawMath = slice(cursor, entry)
       .replace(/^\$+|\$+$/g, "")
       .trim();
-    out.push({ kind: "math", tex, display: false });
+    if (rawMath) out.push(mathFromTypst(rawMath, false));
   } else if (name === "Linebreak") {
     out.push({ kind: "break" });
   } else if (name === "Escape") {
-    out.push({ kind: "text", value: slice(cursor, entry).replace(/^\\/, "") });
+    out.push({ kind: "text", value: decodeEscape(slice(cursor, entry)) });
   } else if (name === "Shorthand" || name === "SmartQuote") {
     out.push({ kind: "text", value: slice(cursor, entry) });
   } else if (name === "Ref") {
@@ -221,6 +244,44 @@ function trimInline(nodes: Inline[]): Inline[] {
   return out.filter((node) => node.kind !== "text" || node.value.length > 0);
 }
 
+function countColumnsSpec(cursor: Cursor, named: AnyNode): number {
+  const raw = slice(cursor, named);
+  const colon = raw.indexOf(":");
+  if (colon < 0) return 0;
+  const value = raw.slice(colon + 1).trim();
+  const bareInt = /^(\d+)$/.exec(value);
+  if (bareInt) return Number(bareInt[1]);
+  const repeated = /^\(([^()]+)\)\s*\*\s*(\d+)$/.exec(value);
+  if (repeated) {
+    const parts = repeated[1]
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    return parts.length * Number(repeated[2]);
+  }
+  if (value.startsWith("(") && value.endsWith(")")) {
+    const inner = value.slice(1, -1).trim();
+    if (!inner) return 0;
+    let depth = 0;
+    let count = 0;
+    let token = "";
+    for (const ch of inner) {
+      if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+      else if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+      else if (ch === "," && depth === 0) {
+        if (token.trim()) count += 1;
+        token = "";
+        continue;
+      }
+      token += ch;
+    }
+    if (token.trim()) count += 1;
+    return count;
+  }
+  const intNode = find(named, "Int");
+  return intNode ? Number(slice(cursor, intNode)) : 0;
+}
+
 function tableBlock(cursor: Cursor, node: AnyNode): Block[] {
   const args = fnArgs(node);
   if (!args) return [];
@@ -232,8 +293,7 @@ function tableBlock(cursor: Cursor, node: AnyNode): Block[] {
     if (entry.name === "Named") {
       const ident = child(entry, "Ident");
       if (ident && slice(cursor, ident) === "columns") {
-        const int = find(entry, "Int");
-        if (int) columns = Number(slice(cursor, int));
+        columns = countColumnsSpec(cursor, entry);
       }
       return;
     }
@@ -263,22 +323,48 @@ function tableBlock(cursor: Cursor, node: AnyNode): Block[] {
 function figureBlock(cursor: Cursor, node: AnyNode): Block[] {
   const args = fnArgs(node);
   if (!args) return [];
-  const out: Block[] = [];
-  walk(args, (entry) => {
-    if (entry.name === "FuncCall" && commandName(cursor, entry) === "image") {
-      const image = inlineFromFunc(cursor, entry);
-      if (image.length) out.push({ kind: "paragraph", children: image });
-      return false;
+  const body: Block[] = [];
+  let caption: Inline[] | null = null;
+  const captionBlocks: Block[] = [];
+
+  for (const entry of childrenOf(args)) {
+    if (entry.name === "Named") {
+      const ident = child(entry, "Ident");
+      if (ident && slice(cursor, ident) === "caption") {
+        const content = find(entry, "ContentBlock");
+        if (content) {
+          caption = inlineFromContent(cursor, content);
+          captionBlocks.push(...contentBlock(cursor, content));
+        }
+      }
+      continue;
     }
-    const ident = entry.name === "Named" ? child(entry, "Ident") : null;
-    if (ident && slice(cursor, ident) === "caption") {
-      const content = find(entry, "ContentBlock");
-      if (content) out.push(...contentBlock(cursor, content));
-      return false;
+    if (entry.name === "ContentBlock") {
+      body.push(...contentBlock(cursor, entry));
+      continue;
     }
-    return undefined;
-  });
-  return out;
+    if (entry.name === "FuncCall") {
+      const cmd = commandName(cursor, entry);
+      if (cmd === "table") {
+        body.push(...tableBlock(cursor, entry));
+      } else if (cmd === "image") {
+        const image = inlineFromFunc(cursor, entry);
+        if (image.length) body.push({ kind: "paragraph", children: image });
+      } else {
+        const inner = blockFunc(cursor, entry);
+        if (inner) body.push(...inner);
+        else {
+          const inline = inlineFromFunc(cursor, entry);
+          if (inline.length) body.push({ kind: "paragraph", children: inline });
+        }
+      }
+    }
+  }
+
+  if (caption && body.length === 1 && body[0].kind === "table") {
+    return [{ ...body[0], caption }];
+  }
+  return [...body, ...captionBlocks];
 }
 
 function quoteBlock(cursor: Cursor, node: AnyNode): Block[] {
@@ -335,9 +421,13 @@ function rawBlock(cursor: Cursor, node: AnyNode): Block | null {
 function equationBlock(cursor: Cursor, node: AnyNode): Block | null {
   const raw = slice(cursor, node);
   const display = /^\$\s/.test(raw) || raw.includes("\n");
-  const tex = raw.replace(/^\$+|\$+$/g, "").trim();
-  if (!tex) return null;
-  return display ? { kind: "math", tex } : null;
+  const rawMath = raw.replace(/^\$+|\$+$/g, "").trim();
+  if (!rawMath || !display) return null;
+  const translated = translateTypstToTex(rawMath);
+  if (translated.exact) {
+    return { kind: "math", tex: translated.text, syntax: "tex", raw: rawMath };
+  }
+  return { kind: "math", tex: rawMath, syntax: "typst", raw: rawMath };
 }
 
 function blocksFrom(cursor: Cursor, container: AnyNode): Block[] {

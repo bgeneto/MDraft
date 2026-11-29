@@ -7,12 +7,6 @@
 //! understand survives as literal text rather than being dropped, because a paste
 //! that silently deletes half the reader's document is worse than one that leaves
 //! it as source.
-//!
-//! It reads what `render-latex.ts` writes, so a round trip through LaTeX is
-//! stable, plus the constructs a reader is likely to paste from a real paper:
-//! `\section` families, the emphasis wrappers, the list and quote environments,
-//! `verbatim`, `tabular`, display and inline math, `\href` and
-//! `\includegraphics`.
 
 import type { Align, Block, Inline, ListItem } from "./ir.ts";
 import { trimBlocks } from "./ir.ts";
@@ -49,13 +43,52 @@ function group(text: string, at: number): { body: string; end: number } | null {
   return null;
 }
 
-/** Read an optional `[…]` group, returning its body and the end. */
+/** Read a balanced optional `[…]` group, returning its body and the end. */
 function optional(text: string, at: number): { body: string; end: number } | null {
   if (text[at] !== "[") return null;
-  for (let index = at + 1; index < text.length; index += 1) {
-    if (text[index] === "]") return { body: text.slice(at + 1, index), end: index + 1 };
+  let depth = 0;
+  for (let index = at; index < text.length; index += 1) {
+    if (text[index] === "\\") {
+      index += 1;
+      continue;
+    }
+    if (text[index] === "[") depth += 1;
+    else if (text[index] === "]") {
+      depth -= 1;
+      if (depth === 0) return { body: text.slice(at + 1, index), end: index + 1 };
+    }
   }
   return null;
+}
+
+function skipSpaces(text: string, at: number): number {
+  let cursor = at;
+  while (cursor < text.length && /[ \t\r\n]/.test(text[cursor])) cursor += 1;
+  return cursor;
+}
+
+/** Count consecutive backslashes immediately before `index`. */
+function precedingBackslashes(text: string, index: number): number {
+  let count = 0;
+  for (let i = index - 1; i >= 0 && text[i] === "\\"; i -= 1) count += 1;
+  return count;
+}
+
+/** Find the matching `\end{name}` for an environment opened at `bodyStart`. */
+function findMatchingEnd(text: string, name: string, bodyStart: number): number {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`\\\\(begin|end)\\{${escaped}\\}`, "g");
+  pattern.lastIndex = bodyStart;
+  let depth = 1;
+  for (let match = pattern.exec(text); match !== null; match = pattern.exec(text)) {
+    if (precedingBackslashes(text, match.index) % 2 === 1) continue;
+    if (match[1] === "begin") depth += 1;
+    else {
+      depth -= 1;
+      if (depth === 0) return match.index;
+    }
+  }
+  return -1;
 }
 
 /** Undo the escapes `escapeLatex` writes, and the plain ones a document uses. */
@@ -87,11 +120,15 @@ function parseInline(text: string): Inline[] {
 
   for (let at = 0; at < text.length;) {
     // Inline math: `$…$`, kept verbatim because it is LaTeX already.
-    if (text[at] === "$") {
-      const close = text.indexOf("$", at + 1);
-      if (close > at) {
+    if (text[at] === "$" && precedingBackslashes(text, at) % 2 === 0) {
+      let close = at + 1;
+      while (close < text.length) {
+        if (text[close] === "$" && precedingBackslashes(text, close) % 2 === 0) break;
+        close += 1;
+      }
+      if (close > at + 1 && close < text.length) {
         flush();
-        nodes.push({ kind: "math", tex: text.slice(at + 1, close) });
+        nodes.push({ kind: "math", tex: text.slice(at + 1, close), syntax: "tex" });
         at = close + 1;
         continue;
       }
@@ -115,8 +152,10 @@ function parseInline(text: string): Inline[] {
 
     const command = /^\\([a-zA-Z]+)\*?/.exec(text.slice(at));
     if (!command) {
-      literal += text[at];
-      at += 1;
+      // Escaped single symbol such as `\&` or `\%`: consume both characters so
+      // `\$` does not trigger inline math on the next iteration.
+      literal += text.slice(at, Math.min(text.length, at + 2));
+      at += Math.min(2, text.length - at);
       continue;
     }
     const name = command[1];
@@ -128,6 +167,8 @@ function parseInline(text: string): Inline[] {
       textit: "em",
       emph: "em",
       sout: "strike",
+      st: "strike",
+      hl: "mark",
     };
     if (wrapper[name]) {
       const body = group(text, cursor);
@@ -143,7 +184,7 @@ function parseInline(text: string): Inline[] {
       const body = group(text, cursor);
       if (body) {
         flush();
-        nodes.push({ kind: "code", value: unescapeLatex(body.body) });
+        nodes.push({ kind: "code", value: unescapeLatex(body.body.replace(/~/g, " ")) });
         at = body.end;
         continue;
       }
@@ -209,84 +250,179 @@ function alignments(spec: string): Align[] {
   return out;
 }
 
-/** Split a `tabular` body into rows of cells, honouring `\\` and `&`. */
+/** Split a `tabular` row on unescaped `&` separators (ignoring `\&` and brace groups). */
+function splitTabularCells(row: string): string[] {
+  const cells: string[] = [];
+  let start = 0;
+  let braceDepth = 0;
+  for (let i = 0; i < row.length; i += 1) {
+    const ch = row[i];
+    if (ch === "\\" && i + 1 < row.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === "{") braceDepth += 1;
+    else if (ch === "}") braceDepth = Math.max(0, braceDepth - 1);
+    else if (ch === "&" && braceDepth === 0) {
+      cells.push(row.slice(start, i));
+      start = i + 1;
+    }
+  }
+  cells.push(row.slice(start));
+  return cells;
+}
+
+/** Split a `tabular` body into rows of cells, honouring `\\` and unescaped `&`. */
 function tableRows(body: string): Inline[][][] {
   return body
     .split(/\\\\/)
     .map((row) => row.replace(/\\hline/g, "").trim())
     .filter((row) => row !== "")
-    .map((row) => row.split("&").map((cell) => parseInline(cell.trim())));
+    .map((row) => splitTabularCells(row).map((cell) => parseInline(cell.trim())));
+}
+
+/** Split top-level `\item` entries inside a list body without cutting nested lists. */
+function splitListItems(body: string): string[] {
+  const parts: string[] = [];
+  const token = /\\(begin|end)\{[^{}]+\}|\\item\b/g;
+  let depth = 0;
+  let currentStart = -1;
+  for (let match = token.exec(body); match !== null; match = token.exec(body)) {
+    if (precedingBackslashes(body, match.index) % 2 === 1) continue;
+    if (match[1] === "begin") {
+      depth += 1;
+    } else if (match[1] === "end") {
+      depth = Math.max(0, depth - 1);
+    } else if (depth === 0) {
+      if (currentStart >= 0) {
+        parts.push(body.slice(currentStart, match.index));
+      }
+      currentStart = match.index + match[0].length;
+    }
+  }
+  if (currentStart >= 0) parts.push(body.slice(currentStart));
+  return parts;
 }
 
 /** Parse a block-level environment body, or return null when it is not literal. */
-function environment(text: string, at: number): { block: Block; end: number } | null {
+function environment(text: string, at: number): { blocks: Block[]; end: number } | null {
   const open = /^\\begin\{([^{}]+)\}/.exec(text.slice(at));
   if (!open) return null;
   const name = open[1];
   const bodyStart = at + open[0].length;
   const close = `\\end{${name}}`;
-  const closeAt = text.indexOf(close, bodyStart);
+  const closeAt = LITERAL_ENVIRONMENTS.includes(name)
+    ? text.indexOf(close, bodyStart)
+    : findMatchingEnd(text, name, bodyStart);
   if (closeAt < 0) return null;
   const body = text.slice(bodyStart, closeAt);
   const end = closeAt + close.length;
 
   if (LITERAL_ENVIRONMENTS.includes(name)) {
-    return { block: { kind: "code", language: null, text: body.replace(/^\n|\n$/g, "") }, end };
+    return {
+      blocks: [{ kind: "code", language: null, text: body.replace(/^\n|\n$/g, "") }],
+      end,
+    };
   }
 
   if (name === "itemize" || name === "enumerate") {
     const items: ListItem[] = [];
-    // `\item` starts each entry; the text between two of them is its body.
-    const parts = body.split(/\\item\b/).slice(1);
-    for (const part of parts) {
+    for (const part of splitListItems(body)) {
       const marker = /^\s*\[([^\]]*)\]/.exec(part);
       const task = marker
-        ? /checkmark|✓/.test(marker[1])
+        ? /checkmark|✓|\[x\]/i.test(marker[1])
           ? "done"
-          : /square|☐/.test(marker[1])
+          : /square|☐|\[\s\]/.test(marker[1])
             ? "todo"
             : undefined
         : undefined;
-      const content = marker ? part.slice(marker[0].length) : part;
+      const content = (marker ? part.slice(marker[0].length) : part).trim();
+      const blocks = content ? parseBlocks(content) : [];
       items.push({
-        blocks: [{ kind: "paragraph", children: parseInline(content.trim()) }],
+        blocks: blocks.length ? blocks : [{ kind: "paragraph", children: parseInline(content) }],
         ...(task ? { task } : {}),
       });
     }
-    return { block: { kind: "list", ordered: name === "enumerate", items }, end };
+    return { blocks: [{ kind: "list", ordered: name === "enumerate", items }], end };
   }
 
   if (name === "quote" || name === "quotation") {
-    return { block: { kind: "quote", blocks: parseBlocks(body) }, end };
+    return { blocks: [{ kind: "quote", blocks: parseBlocks(body) }], end };
   }
 
   if (name === "tabular" || name === "tabularx" || name === "longtable") {
-    // The column spec is the first brace group after `\begin{tabular}`.
-    let cursor = 0;
-    while (cursor < body.length && body[cursor] !== "{") cursor += 1;
+    // The column spec is the first brace group after `\begin{tabular}` (skipping
+    // optional positioning like `[t]` or width argument for `tabularx`).
+    let cursor = skipSpaces(body, 0);
+    if (name === "tabularx") {
+      const width = group(body, cursor);
+      if (width) cursor = skipSpaces(body, width.end);
+    }
+    const pos = optional(body, cursor);
+    if (pos) cursor = skipSpaces(body, pos.end);
     const spec = group(body, cursor);
     const specText = spec ? spec.body : "";
     const rows = tableRows(spec ? body.slice(spec.end) : body);
     const header = rows.length > 1 ? rows[0] : null;
     return {
-      block: {
-        kind: "table",
-        align: alignments(specText),
-        header,
-        rows: header ? rows.slice(1) : rows,
-      },
+      blocks: [
+        {
+          kind: "table",
+          align: alignments(specText),
+          header,
+          rows: header ? rows.slice(1) : rows,
+        },
+      ],
       end,
     };
   }
 
   if (name === "table" || name === "figure" || name === "center") {
-    // A float or a centring wrapper: its contents are the block, and the
-    // environment itself has no meaning once the content is extracted.
-    const inner = parseBlocks(body);
-    return inner.length ? { block: inner[0], end } : null;
+    // A float or centring wrapper: extract inner blocks and attach any
+    // `\caption{...}` to a table when present, or keep it visible alongside.
+    let cursor = skipSpaces(body, 0);
+    const placement = optional(body, cursor);
+    if (placement) cursor = placement.end;
+    const cleaned = body.slice(cursor).replace(/\\centering\b/g, "");
+    const { blocks: inner, caption } = parseFloatBody(cleaned);
+    if (caption) {
+      const tableIndex = inner.findIndex((block) => block.kind === "table");
+      if (tableIndex >= 0) {
+        const table = inner[tableIndex];
+        if (table.kind === "table" && !table.caption) {
+          inner[tableIndex] = { ...table, caption };
+          return inner.length ? { blocks: inner, end } : null;
+        }
+      }
+      inner.push({ kind: "paragraph", children: caption });
+    }
+    return inner.length ? { blocks: inner, end } : null;
   }
 
   return null;
+}
+
+function parseFloatBody(body: string): { blocks: Block[]; caption: Inline[] | null } {
+  let caption: Inline[] | null = null;
+  let stripped = "";
+  let at = 0;
+  while (at < body.length) {
+    const match = /^\\caption\*?\s*/.exec(body.slice(at));
+    if (match && precedingBackslashes(body, at) % 2 === 0) {
+      let cursor = at + match[0].length;
+      const short = optional(body, cursor);
+      if (short) cursor = skipSpaces(body, short.end);
+      const full = group(body, cursor);
+      if (full) {
+        caption = parseInline(full.body.trim());
+        at = full.end;
+        continue;
+      }
+    }
+    stripped += body[at];
+    at += 1;
+  }
+  return { blocks: parseBlocks(stripped), caption };
 }
 
 /** Parse `text` into blocks. */
@@ -313,18 +449,21 @@ function parseBlocks(text: string): Block[] {
       const end = text.indexOf(closer, start);
       if (end > start) {
         flushParagraph();
-        blocks.push({ kind: "math", tex: text.slice(start, end).trim() });
+        blocks.push({ kind: "math", tex: text.slice(start, end).trim(), syntax: "tex" });
         at = end + closer.length;
         continue;
       }
     }
 
-    // A heading: `\section{…}` and its siblings.
+    // A heading: `\section{…}` or `\section[Short]{Full}` and its siblings.
     const heading = /^\s*\\([a-zA-Z]+)\*?\s*/.exec(rest);
     if (heading) {
       const match = SECTIONS.find(([name]) => name === heading[1]);
       if (match) {
-        const body = group(text, at + heading[0].length);
+        let cursor = at + heading[0].length;
+        const short = optional(text, cursor);
+        if (short) cursor = skipSpaces(text, short.end);
+        const body = group(text, cursor);
         if (body) {
           flushParagraph();
           blocks.push({ kind: "heading", level: match[1], children: parseInline(body.body) });
@@ -335,10 +474,11 @@ function parseBlocks(text: string): Block[] {
     }
 
     // A block environment.
-    const env = environment(text, at);
+    const leadingSpace = /^\s*/.exec(rest)?.[0].length ?? 0;
+    const env = environment(text, at + leadingSpace);
     if (env) {
       flushParagraph();
-      blocks.push(env.block);
+      blocks.push(...env.blocks);
       at = env.end;
       continue;
     }
@@ -360,10 +500,7 @@ function parseBlocks(text: string): Block[] {
       continue;
     }
 
-    // Ordinary text: consume the run up to a blank line or a backslash. A single
-    // newline is a space in LaTeX prose, not a line break, so it is normalised
-    // here — leaving it would put a newline inside a paragraph and break the
-    // inline parser's view of the text.
+    // Ordinary text: consume the run up to a blank line or a backslash.
     const run = /^[^\\\n]+/.exec(rest);
     if (run) {
       paragraph += run[0];
@@ -387,7 +524,7 @@ function parseBlocks(text: string): Block[] {
       continue;
     }
 
-    // A lone backslash with nothing this reader recognises: keep it as text.
+    // A lone backslash or escaped symbol: keep it as text.
     paragraph += text[at];
     at += 1;
   }

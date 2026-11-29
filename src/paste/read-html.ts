@@ -116,7 +116,7 @@ function cleanText(value: string): string {
   return value.replace(/[ \t\r\n\f]+/g, " ");
 }
 
-/** Preserve formatting while classifying currency across neighboring spans. */
+/** Preserve formatting while classifying math and currency across neighboring spans. */
 function decodedMathNodes(nodes: AnyNode[]): WeakMap<object, Inline[]> {
   const map = new WeakMap<object, Inline[]>();
   let run: { node: AnyNode; value: string; from: number }[] = [];
@@ -124,25 +124,40 @@ function decodedMathNodes(nodes: AnyNode[]): WeakMap<object, Inline[]> {
   const flush = () => {
     if (!run.length) return;
     const formulas = analyzeMath(run.map((part) => part.value).join(""), false).math;
+    if (formulas.length === 0) {
+      run = [];
+      length = 0;
+      return;
+    }
     let formula = 0;
     for (const part of run) {
+      const partStart = part.from;
+      const partEnd = part.from + part.value.length;
       const out: Inline[] = [];
-      let start = 0;
-      while (formula < formulas.length && formulas[formula].to <= part.from) formula++;
+      let cursor = partStart;
+      while (formula < formulas.length && formulas[formula].to <= partStart) formula++;
       for (
         let index = formula;
-        index < formulas.length && formulas[index].from < part.from + part.value.length;
+        index < formulas.length && formulas[index].from < partEnd;
         index++
       ) {
         const range = formulas[index];
-        if (range.from < part.from || range.to > part.from + part.value.length) continue;
-        const from = range.from - part.from,
-          to = range.to - part.from;
-        if (from > start) out.push({ kind: "text", value: part.value.slice(start, from) });
-        out.push({ kind: "math", tex: range.body, display: range.display });
-        start = to;
+        if (range.from > cursor) {
+          out.push({
+            kind: "text",
+            value: part.value.slice(cursor - partStart, range.from - partStart),
+          });
+        }
+        // Emit the formula once, at the text node where it starts; subsequent
+        // text nodes overlapped by the same formula skip their covered slice.
+        if (range.from >= partStart && range.from < partEnd) {
+          out.push({ kind: "math", tex: range.body, display: range.display, syntax: "tex" });
+        }
+        cursor = Math.min(partEnd, range.to);
       }
-      if (start < part.value.length) out.push({ kind: "text", value: part.value.slice(start) });
+      if (cursor < partEnd) {
+        out.push({ kind: "text", value: part.value.slice(cursor - partStart) });
+      }
       map.set(part.node, out);
     }
     run = [];
@@ -347,7 +362,10 @@ function hasVisible(nodes: Inline[]): boolean {
   return nodes.some((node) => node.kind !== "text" || node.value.trim() !== "");
 }
 
-function wrap(kind: "strong" | "em" | "strike" | "sup" | "sub", nodes: Inline[]): Inline[] {
+function wrap(
+  kind: "strong" | "em" | "strike" | "mark" | "sup" | "sub",
+  nodes: Inline[],
+): Inline[] {
   const body = joinText(nodes);
   // Whitespace-only emphasis has no emphasis, but its space still separates the
   // words around it.
@@ -531,6 +549,9 @@ function convertInline(node: AnyNode, ctx: Context): Inline[] {
   const docsWrapper =
     /^(b|strong)$/.test(tag) && /^docs-internal-guid/.test(attr(node, "id") ?? "");
   if (docsWrapper) return kids;
+  if (tag === "mark") {
+    return wrapStyleFlags(wrap("mark", kids), flags);
+  }
   const combined: StyleFlags = {
     strong: tag === "strong" || tag === "b" || flags.strong,
     em: tag === "em" || tag === "i" || flags.em,
