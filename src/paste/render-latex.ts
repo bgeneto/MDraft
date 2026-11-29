@@ -114,6 +114,16 @@ function renderInline(rawNodes: readonly Inline[], options: RenderLatexOptions):
         }
         break;
       }
+      case "mark": {
+        const body = renderInline(node.children, options);
+        if (!body) break;
+        if (options.packages?.has("soul")) {
+          out += `\\hl{${body}}`;
+        } else {
+          out += body;
+        }
+        break;
+      }
       case "code":
         out += `\\texttt{${escapeLatexCode(node.value)}}`;
         break;
@@ -143,6 +153,13 @@ function renderInline(rawNodes: readonly Inline[], options: RenderLatexOptions):
         break;
       }
       case "math":
+        if (node.syntax === "typst") {
+          options.report?.(
+            "A Typst formula could not be translated cleanly to LaTeX; kept its original Typst source.",
+          );
+          out += `\\texttt{${escapeLatexCode(node.raw ?? node.tex)}}`;
+          break;
+        }
         // Math is LaTeX already: passing it through unchanged is the only correct
         // answer, and escaping it would turn `\alpha` into `\textbackslash{}alpha`.
         out += node.display ? `\\[\n${node.tex}\n\\]` : `$${node.tex}$`;
@@ -273,6 +290,12 @@ function renderBlocks(blocks: readonly Block[], options: RenderLatexOptions): st
         case "rule":
           return "\\noindent\\rule{\\linewidth}{0.4pt}";
         case "math":
+          if (block.syntax === "typst") {
+            options.report?.(
+              "A Typst formula could not be translated cleanly to LaTeX; kept its original Typst source.",
+            );
+            return renderCodeBlock(block.raw ?? block.tex);
+          }
           return `\\[\n${block.tex}\n\\]`;
       }
     })

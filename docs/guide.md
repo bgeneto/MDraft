@@ -513,10 +513,14 @@ another format it is converted from that text — an HTML article pasted into
 Markdown becomes Markdown, not literal tags. Only when the copied text is plain
 prose does the clipboard's formatted HTML decide the structure.
 
-The converter understands headings, emphasis, links, lists, tables, quotes,
-code, images and common maths. If a conversion fails or the fragment is too
-large, the plain text is pasted rather than nothing. Pasting inside a code
-fence is left alone.
+The converter understands headings, emphasis, highlights, links, lists, tables,
+quotes, code, images, footnotes and common maths. When a clipboard offers both
+plain text and rich markup, source text in a recognised markup language stays
+source unless rich HTML or explicit `text/markdown` carries formatting that the
+plain text cannot represent. Formulas that cannot be translated cleanly across
+syntaxes keep their original source expression instead of being rewritten
+silently. If a conversion fails or the fragment is too large, the plain text is
+pasted rather than nothing. Pasting inside a code-fence is left alone.
 
 Copying a selection from a text preview — Markdown, AsciiDoc, HTML, or either
 Typst view — sends the selection to other applications; Typst's Pages text layer

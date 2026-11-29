@@ -1,18 +1,35 @@
 //! Markdown into the intermediate representation.
 //!
-//! `marked` already owns the GFM dialect the preview uses. Reusing its lexer here
-//! means paste and preview agree about tables, task lists and nesting. Raw HTML
-//! blocks are handed to the HTML reader so one fragment has one shape.
+//! `marked` already owns the GFM dialect the preview uses, together with
+//! MDraft's inline extensions (`==mark==`, `H~2~O`, `x^2^`) and footnotes.
+//! Reusing those extensions here keeps paste aligned with the preview. Raw HTML
+//! blocks and paired inline tags are parsed with the HTML reader's rules.
 
 import { Marked } from "marked";
+import { parseFragment } from "parse5";
 import type { Align, Block, Inline, ListItem } from "./ir.ts";
-import { trimBlocks } from "./ir.ts";
+import { inlineText, trimBlocks } from "./ir.ts";
 import { analyzeMath } from "../math-delimiters.ts";
-import { readHtml, htmlToText } from "./read-html.ts";
+import {
+  footnoteExtension,
+  inlineSyntaxExtension,
+  newFootnoteState,
+  type InlineSyntaxOptions,
+} from "../markdown-extensions.ts";
+import { readHtml, readHtmlInline, htmlToText } from "./read-html.ts";
 
 type AnyToken = any;
 
-const markdown = new Marked({ gfm: true, breaks: false });
+export interface ReadMarkdownOptions {
+  /** Enable MDraft's inline syntax extensions (`==mark==`, `~sub~`, `^sup^`). */
+  extensions?: InlineSyntaxOptions;
+}
+
+const DEFAULT_EXTENSIONS: InlineSyntaxOptions = {
+  highlight: true,
+  subscript: true,
+  superscript: true,
+};
 
 function safeUrl(value: string | null | undefined): string | null {
   if (!value) return null;
@@ -21,73 +38,198 @@ function safeUrl(value: string | null | undefined): string | null {
   return url;
 }
 
-function textNode(value: string): Inline[] {
-  return [{ kind: "text", value }];
+/** Decode HTML character references (`&copy;`, `&#xE9;`) via HTML5 rules. */
+function decodeHtmlEntities(value: string): string {
+  if (!value.includes("&")) return value;
+  const fragment = parseFragment(value);
+  const extract = (node: AnyToken): string =>
+    node.nodeName === "#text"
+      ? String(node.value ?? "")
+      : (node.childNodes ?? []).map(extract).join("");
+  return extract(fragment);
 }
 
-function inlineFromTokens(tokens: AnyToken[] | undefined): Inline[] {
+function textNode(value: string): Inline[] {
+  const decoded = decodeHtmlEntities(value);
+  return decoded ? [{ kind: "text", value: decoded }] : [];
+}
+
+const PAIRED_INLINE_TAGS: Record<
+  string,
+  "strong" | "em" | "strike" | "mark" | "sup" | "sub" | "code"
+> = {
+  b: "strong",
+  strong: "strong",
+  i: "em",
+  em: "em",
+  s: "strike",
+  del: "strike",
+  strike: "strike",
+  mark: "mark",
+  sup: "sup",
+  sub: "sub",
+  code: "code",
+  kbd: "code",
+  samp: "code",
+  tt: "code",
+};
+
+function findClosingHtmlToken(tokens: AnyToken[], start: number, tag: string): number {
+  const openRe = new RegExp(`^<${tag}(?:\\s[^>]*)?>$`, "i");
+  const closeRe = new RegExp(`^<\\/${tag}\\s*>$`, "i");
+  let depth = 1;
+  for (let index = start + 1; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token.type !== "html") continue;
+    const raw = String(token.text ?? "").trim();
+    if (openRe.test(raw)) depth += 1;
+    else if (closeRe.test(raw)) {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return -1;
+}
+
+async function inlineFromTokens(
+  tokens: AnyToken[] | undefined,
+  footnoteNumbers: ReadonlyMap<string, number>,
+): Promise<Inline[]> {
   if (!tokens || tokens.length === 0) return [];
   const out: Inline[] = [];
-  for (const token of tokens) {
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
     switch (token.type) {
       case "text":
         out.push(
-          ...(token.tokens ? inlineFromTokens(token.tokens) : textNode(String(token.text ?? ""))),
+          ...(token.tokens
+            ? await inlineFromTokens(token.tokens, footnoteNumbers)
+            : textNode(String(token.text ?? ""))),
         );
         break;
       case "escape":
         out.push({ kind: "text", value: String(token.text ?? "") });
         break;
       case "strong":
-        out.push({ kind: "strong", children: inlineFromTokens(token.tokens) });
+        out.push({
+          kind: "strong",
+          children: await inlineFromTokens(token.tokens, footnoteNumbers),
+        });
         break;
       case "em":
-        out.push({ kind: "em", children: inlineFromTokens(token.tokens) });
+        out.push({ kind: "em", children: await inlineFromTokens(token.tokens, footnoteNumbers) });
         break;
       case "del":
-        out.push({ kind: "strike", children: inlineFromTokens(token.tokens) });
+        out.push({
+          kind: "strike",
+          children: await inlineFromTokens(token.tokens, footnoteNumbers),
+        });
         break;
+      case "mark":
+        out.push({ kind: "mark", children: await inlineFromTokens(token.tokens, footnoteNumbers) });
+        break;
+      case "sub":
+        out.push({ kind: "sub", children: await inlineFromTokens(token.tokens, footnoteNumbers) });
+        break;
+      case "sup":
+        out.push({ kind: "sup", children: await inlineFromTokens(token.tokens, footnoteNumbers) });
+        break;
+      case "footnoteRef": {
+        const number = footnoteNumbers.get(String(token.label ?? ""));
+        const label = number !== undefined ? `[${number}]` : String(token.raw ?? "");
+        out.push({ kind: "sup", children: [{ kind: "text", value: label }] });
+        break;
+      }
       case "codespan":
-        out.push({ kind: "code", value: String(token.text ?? "") });
+        out.push({ kind: "code", value: decodeHtmlEntities(String(token.text ?? "")) });
         break;
       case "br":
         out.push({ kind: "break" });
         break;
       case "link": {
         const href = safeUrl(token.href);
-        const body = inlineFromTokens(token.tokens);
+        const body = await inlineFromTokens(token.tokens, footnoteNumbers);
         if (href) out.push({ kind: "link", href, title: token.title ?? undefined, children: body });
         else out.push(...body);
         break;
       }
       case "image": {
         const src = safeUrl(token.href);
+        const alt = decodeHtmlEntities(String(token.text ?? ""));
         if (src) {
           out.push({
             kind: "image",
             src,
-            alt: String(token.text ?? ""),
+            alt,
             title: token.title ?? undefined,
           });
         } else {
-          out.push({ kind: "text", value: String(token.text ?? "") });
+          out.push({ kind: "text", value: alt });
         }
         break;
       }
-      case "html":
-        out.push({ kind: "text", value: htmlToText(String(token.text ?? "")) });
+      case "html": {
+        const raw = String(token.text ?? "").trim();
+        if (/^<br\s*\/?>$/i.test(raw)) {
+          out.push({ kind: "break" });
+          break;
+        }
+        const openTag = /^<([a-z][a-z0-9-]*)(?:\s[^>]*)?>$/i.exec(raw);
+        if (openTag) {
+          const tag = openTag[1].toLowerCase();
+          const closeIndex = findClosingHtmlToken(tokens, index, tag);
+          if (closeIndex > index) {
+            const inner = await inlineFromTokens(
+              tokens.slice(index + 1, closeIndex),
+              footnoteNumbers,
+            );
+            const mapped = PAIRED_INLINE_TAGS[tag];
+            if (mapped === "code") {
+              const value = inlineText(inner);
+              if (value) out.push({ kind: "code", value });
+            } else if (mapped) {
+              if (inner.length > 0) out.push({ kind: mapped, children: inner });
+            } else if (tag === "a") {
+              const parsed = await readHtmlInline(`${raw}x</a>`);
+              const anchor = parsed.find((node) => node.kind === "link");
+              if (anchor && anchor.kind === "link") {
+                out.push({ ...anchor, children: inner });
+              } else {
+                out.push(...inner);
+              }
+            } else {
+              out.push(...inner);
+            }
+            index = closeIndex;
+            break;
+          }
+        }
+        if (/^<\/[a-z][a-z0-9-]*\s*>$/i.test(raw)) break;
+        const parsed = await readHtmlInline(raw);
+        if (parsed.length > 0) out.push(...parsed);
+        else {
+          const text = htmlToText(raw);
+          if (text) out.push({ kind: "text", value: text });
+        }
         break;
+      }
       case "checkbox":
         break;
       default:
-        if (Array.isArray(token.tokens)) out.push(...inlineFromTokens(token.tokens));
-        else if (typeof token.text === "string") out.push(...textNode(token.text));
+        if (Array.isArray(token.tokens)) {
+          out.push(...(await inlineFromTokens(token.tokens, footnoteNumbers)));
+        } else if (typeof token.text === "string") {
+          out.push(...textNode(token.text));
+        }
     }
   }
   return out;
 }
 
-function listBlock(token: AnyToken): Block {
+async function listBlock(
+  token: AnyToken,
+  footnoteNumbers: ReadonlyMap<string, number>,
+): Promise<Block> {
   const ordered = Boolean(token.ordered);
   const start = Number.parseInt(String(token.start ?? "1"), 10);
   const items: ListItem[] = [];
@@ -95,12 +237,12 @@ function listBlock(token: AnyToken): Block {
     const blocks: Block[] = [];
     for (const child of item.tokens ?? []) {
       if (child.type === "list") {
-        blocks.push(...blockFromToken(child));
+        blocks.push(...(await blockFromToken(child, footnoteNumbers)));
       } else if (child.type === "text" || child.type === "paragraph") {
-        const inline = inlineFromTokens(child.tokens ?? [child]);
+        const inline = await inlineFromTokens(child.tokens ?? [child], footnoteNumbers);
         if (inline.length > 0) blocks.push({ kind: "paragraph", children: inline });
       } else if (child.type !== "checkbox" && child.type !== "space") {
-        blocks.push(...blockFromToken(child));
+        blocks.push(...(await blockFromToken(child, footnoteNumbers)));
       }
     }
     const task = item.task ? (item.checked ? "done" : "todo") : undefined;
@@ -109,10 +251,17 @@ function listBlock(token: AnyToken): Block {
   return { kind: "list", ordered, start: Number.isFinite(start) ? start : undefined, items };
 }
 
-function tableBlock(token: AnyToken): Block {
-  const header = (token.header ?? []).map((cell: AnyToken) => inlineFromTokens(cell.tokens));
-  const rows = (token.rows ?? []).map((row: AnyToken[]) =>
-    row.map((cell: AnyToken) => inlineFromTokens(cell.tokens)),
+async function tableBlock(
+  token: AnyToken,
+  footnoteNumbers: ReadonlyMap<string, number>,
+): Promise<Block> {
+  const header = await Promise.all(
+    (token.header ?? []).map((cell: AnyToken) => inlineFromTokens(cell.tokens, footnoteNumbers)),
+  );
+  const rows = await Promise.all(
+    (token.rows ?? []).map((row: AnyToken[]) =>
+      Promise.all(row.map((cell: AnyToken) => inlineFromTokens(cell.tokens, footnoteNumbers))),
+    ),
   );
   const align: Align[] = (token.header ?? []).map(
     (cell: AnyToken) => (cell.align ?? null) as Align,
@@ -120,35 +269,41 @@ function tableBlock(token: AnyToken): Block {
   return { kind: "table", align, header, rows };
 }
 
-function blockFromToken(token: AnyToken): Block[] {
+async function blockFromToken(
+  token: AnyToken,
+  footnoteNumbers: ReadonlyMap<string, number>,
+): Promise<Block[]> {
   switch (token.type) {
     case "space":
     case "def":
+    case "footnoteDef":
       return [];
     case "heading":
       return [
         {
           kind: "heading",
           level: Number(token.depth ?? 1),
-          children: inlineFromTokens(token.tokens),
+          children: await inlineFromTokens(token.tokens, footnoteNumbers),
         },
       ];
     case "paragraph": {
-      const children = inlineFromTokens(token.tokens);
+      const children = await inlineFromTokens(token.tokens, footnoteNumbers);
       if (children.length === 1 && children[0].kind === "math" && children[0].display) {
-        return [{ kind: "math", tex: children[0].tex }];
+        return [{ kind: "math", tex: children[0].tex, syntax: "tex" }];
       }
       return [{ kind: "paragraph", children }];
     }
     case "text": {
-      const children = inlineFromTokens(token.tokens ?? [token]);
+      const children = await inlineFromTokens(token.tokens ?? [token], footnoteNumbers);
       return children.length > 0 ? [{ kind: "paragraph", children }] : [];
     }
     case "list":
-      return [listBlock(token)];
+      return [await listBlock(token, footnoteNumbers)];
     case "blockquote": {
       const blocks: Block[] = [];
-      for (const child of token.tokens ?? []) blocks.push(...blockFromToken(child));
+      for (const child of token.tokens ?? []) {
+        blocks.push(...(await blockFromToken(child, footnoteNumbers)));
+      }
       return blocks.length > 0 ? [{ kind: "quote", blocks }] : [];
     }
     case "code": {
@@ -159,19 +314,20 @@ function blockFromToken(token: AnyToken): Block[] {
       return [{ kind: "code", language, text: String(token.text ?? "") }];
     }
     case "table":
-      return [tableBlock(token)];
+      return [await tableBlock(token, footnoteNumbers)];
     case "hr":
       return [{ kind: "rule" }];
     case "html":
-      // Handled by the async reader in readMarkdown; this branch is only used
-      // for an inline-ish fragment that slipped into the block list.
-      return [];
+      return readHtml(String(token.text ?? ""));
     default:
       return [];
   }
 }
 
-export async function readMarkdown(source: string): Promise<Block[]> {
+export async function readMarkdown(
+  source: string,
+  options: ReadMarkdownOptions = {},
+): Promise<Block[]> {
   // Protect TeX before Markdown interprets its escapes and emphasis. The
   // namespace and restoration table belong to this read, including awaits.
   const occupiedNames = new Set(
@@ -189,15 +345,37 @@ export async function readMarkdown(source: string): Promise<Block[]> {
     last = range.to;
   }
   prepared += source.slice(last);
-  const tokens = markdown.lexer(prepared) as AnyToken[];
+
+  const footnotes = newFootnoteState();
+  const parser = new Marked({ gfm: true, breaks: false });
+  parser.use(footnoteExtension(footnotes));
+  const inlineExt = inlineSyntaxExtension(options.extensions ?? DEFAULT_EXTENSIONS);
+  if (inlineExt) parser.use(inlineExt);
+
+  const tokens = parser.lexer(prepared) as AnyToken[];
   const blocks: Block[] = [];
   for (const token of tokens) {
-    if (token.type === "html") {
-      blocks.push(...(await readHtml(String(token.text ?? ""))));
-      continue;
-    }
-    blocks.push(...blockFromToken(token));
+    blocks.push(...(await blockFromToken(token, footnotes.numbers)));
   }
+
+  // Append cited footnote definitions so converting Markdown to another format
+  // preserves their content instead of dropping it silently.
+  if (footnotes.order.length > 0) {
+    const items: ListItem[] = [];
+    for (const label of footnotes.order) {
+      const def = footnotes.defs.get(label);
+      if (!def) continue;
+      const bodyBlocks: Block[] = [];
+      for (const child of def.tokens ?? []) {
+        bodyBlocks.push(...(await blockFromToken(child, footnotes.numbers)));
+      }
+      if (bodyBlocks.length > 0) items.push({ blocks: bodyBlocks });
+    }
+    if (items.length > 0) {
+      blocks.push({ kind: "list", ordered: true, start: 1, items });
+    }
+  }
+
   const pattern = new RegExp(marker + "(\\d+)\\ue001", "g");
   const restoreInline = (nodes: Inline[]): Inline[] =>
     nodes.flatMap((node): Inline[] => {
@@ -209,7 +387,7 @@ export async function readMarkdown(source: string): Promise<Block[]> {
         if (match.index > start)
           restored.push({ kind: "text", value: node.value.slice(start, match.index) });
         const range = formulas[Number(match[1])];
-        restored.push({ kind: "math", tex: range.body, display: range.display });
+        restored.push({ kind: "math", tex: range.body, display: range.display, syntax: "tex" });
         start = match.index + match[0].length;
       }
       if (start < node.value.length)
@@ -226,7 +404,7 @@ export async function readMarkdown(source: string): Promise<Block[]> {
           children[0].kind === "math" &&
           children[0].display
         )
-          return { kind: "math", tex: children[0].tex };
+          return { kind: "math", tex: children[0].tex, syntax: "tex" };
         return { ...block, children };
       }
       if (block.kind === "quote") return { ...block, blocks: restoreBlocks(block.blocks) };

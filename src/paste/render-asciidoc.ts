@@ -166,6 +166,19 @@ function renderInlineNodes(
         out += constrained ? `[.line-through]#${body}#` : `[.line-through]##${body}##`;
         break;
       }
+      case "mark": {
+        const innerVisible = node.children.map(nodeVisibleText).join("");
+        const body = renderInlineNodes(node.children, inLinkLabel, true);
+        if (!body) break;
+        const constrained = canUseConstrained(
+          innerVisible,
+          prevVisible,
+          nextVisible,
+          inParentEmphasis,
+        );
+        out += constrained ? `#${body}#` : `##${body}##`;
+        break;
+      }
       case "code":
         out += inlineCode(node.value, prevVisible, nextVisible);
         break;
@@ -184,7 +197,10 @@ function renderInlineNodes(
         out += inlineImage(node.src, node.alt);
         break;
       case "math":
-        out += `latexmath:[${node.tex.replace(/\]/g, "\\]")}]`;
+        out +=
+          node.syntax === "typst"
+            ? inlineCode(node.raw ?? node.tex, prevVisible, nextVisible)
+            : `latexmath:[${node.tex.replace(/\]/g, "\\]")}]`;
         break;
       case "break":
         out += " +\n";
@@ -334,6 +350,11 @@ function block(node: Block): string {
     case "rule":
       return "'''";
     case "math":
+      if (node.syntax === "typst") {
+        const raw = node.raw ?? node.tex;
+        const fence = listingFence(raw);
+        return `[source,typst]\n${fence}\n${raw}\n${fence}`;
+      }
       return `[latexmath]\n++++\n${node.tex}\n++++`;
     default:
       return "";

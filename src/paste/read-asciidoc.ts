@@ -4,11 +4,23 @@
 //! (`include::`, `ifdef::`, unknown passthroughs) as literal blocks instead of
 //! dropping it. It deliberately imports neither Tauri nor Asciidoctor, so the
 //! Node conversion suite can load it directly.
-//!
-//! This is a clipboard reader, not a renderer: it does not evaluate attributes,
-//! includes or conditionals, and it reads a single level of lists and tables.
 
-import type { Block, Inline, ListItem } from "./ir.ts";
+import { parseFragment } from "parse5";
+import type { Block, Inline, ListItem, PasteList } from "./ir.ts";
+
+function decodeEntities(value: string): string {
+  if (!value.includes("&")) return value;
+  const fragment = parseFragment(value);
+  const extract = (node: any): string =>
+    node.nodeName === "#text"
+      ? String(node.value ?? "")
+      : (node.childNodes ?? []).map(extract).join("");
+  return extract(fragment);
+}
+
+function unescapeBracket(value: string): string {
+  return value.replace(/\\\]/g, "]");
+}
 
 function parseInline(text: string, stemLatex: boolean): Inline[] {
   const patterns: Array<{
@@ -16,37 +28,76 @@ function parseInline(text: string, stemLatex: boolean): Inline[] {
     make: (match: RegExpExecArray) => Inline;
   }> = [
     { re: /^\\(.)/, make: (m) => ({ kind: "text", value: m[1] }) },
+    {
+      re: /^pass:(?:[a-z,]*)\[((?:\\\]|[^\]])*)\]/,
+      make: (m) => ({ kind: "text", value: unescapeBracket(m[1]) }),
+    },
+    { re: /^``\+([^+\n]+)\+``/, make: (m) => ({ kind: "code", value: m[1] }) },
+    { re: /^`\+([^+\n]+)\+`/, make: (m) => ({ kind: "code", value: m[1] }) },
+    {
+      re: /^``pass:(?:[a-z,]*)\[((?:\\\]|[^\]])*)\]``/,
+      make: (m) => ({ kind: "code", value: unescapeBracket(m[1]) }),
+    },
+    { re: /^``([^`\n]+)``/, make: (m) => ({ kind: "code", value: m[1] }) },
     { re: /^`([^`\n]+)`/, make: (m) => ({ kind: "code", value: m[1] }) },
+    {
+      re: /^\[\.line-through\]##([^#\n]+)##/,
+      make: (m) => ({ kind: "strike", children: parseInline(m[1], stemLatex) }),
+    },
     {
       re: /^\[\.line-through\]#([^#\n]+)#/,
       make: (m) => ({ kind: "strike", children: parseInline(m[1], stemLatex) }),
+    },
+    {
+      re: /^\*\*([^*\n]+)\*\*/,
+      make: (m) => ({ kind: "strong", children: parseInline(m[1], stemLatex) }),
     },
     {
       re: /^\*([^*\n]+)\*/,
       make: (m) => ({ kind: "strong", children: parseInline(m[1], stemLatex) }),
     },
     {
+      re: /^__([^_\n]+)__/,
+      make: (m) => ({ kind: "em", children: parseInline(m[1], stemLatex) }),
+    },
+    {
       re: /^_([^_\n]+)_/,
       make: (m) => ({ kind: "em", children: parseInline(m[1], stemLatex) }),
     },
     {
-      re: /^image:([^\s[]+)\[([^\]]*)\]/,
-      make: (m) => ({ kind: "image", src: m[1], alt: m[2] }),
+      re: /^##([^#\n]+)##/,
+      make: (m) => ({ kind: "mark", children: parseInline(m[1], stemLatex) }),
     },
     {
-      re: /^link:([^\s[]+)\[([^\]]*)\]/,
+      re: /^#([^#\n]+)#/,
+      make: (m) => ({ kind: "mark", children: parseInline(m[1], stemLatex) }),
+    },
+    {
+      re: /^\^([^^\s\n]+)\^/,
+      make: (m) => ({ kind: "sup", children: parseInline(m[1], stemLatex) }),
+    },
+    {
+      re: /^~([^~\s\n]+)~/,
+      make: (m) => ({ kind: "sub", children: parseInline(m[1], stemLatex) }),
+    },
+    {
+      re: /^image:([^\s[]+)\[((?:\\\]|[^\]])*)\]/,
+      make: (m) => ({ kind: "image", src: m[1], alt: unescapeBracket(m[2]) }),
+    },
+    {
+      re: /^link:([^\s[]+)\[((?:\\\]|[^\]])*)\]/,
       make: (m) => ({
         kind: "link",
         href: m[1],
-        children: parseInline(m[2], stemLatex),
+        children: parseInline(unescapeBracket(m[2]), stemLatex),
       }),
     },
     {
-      re: /^xref:([^\s[]+)\[([^\]]*)\]/,
+      re: /^xref:([^\s[]+)\[((?:\\\]|[^\]])*)\]/,
       make: (m) => ({
         kind: "link",
         href: `#${m[1]}`,
-        children: parseInline(m[2], stemLatex),
+        children: parseInline(unescapeBracket(m[2]), stemLatex),
       }),
     },
     {
@@ -58,19 +109,22 @@ function parseInline(text: string, stemLatex: boolean): Inline[] {
       }),
     },
     {
-      re: /^latexmath:\[([^\]]*)\]/,
-      make: (m) => ({ kind: "math", tex: m[1] }),
+      re: /^latexmath:\[((?:\\\]|[^\]])*)\]/,
+      make: (m) => ({ kind: "math", tex: unescapeBracket(m[1]), syntax: "tex" }),
     },
     {
-      re: /^stem:\[([^\]]*)\]/,
-      make: (m) => (stemLatex ? { kind: "math", tex: m[1] } : { kind: "code", value: m[0] }),
+      re: /^stem:\[((?:\\\]|[^\]])*)\]/,
+      make: (m) =>
+        stemLatex
+          ? { kind: "math", tex: unescapeBracket(m[1]), syntax: "tex" }
+          : { kind: "code", value: m[0] },
     },
     {
-      re: /^((?:https?:\/\/|www\.)[^\s[]+)\[([^\]]*)\]/,
+      re: /^((?:https?:\/\/|www\.)[^\s[]+)\[((?:\\\]|[^\]])*)\]/,
       make: (m) => ({
         kind: "link",
         href: m[1],
-        children: parseInline(m[2], stemLatex),
+        children: parseInline(unescapeBracket(m[2]), stemLatex),
       }),
     },
     {
@@ -88,7 +142,7 @@ function parseInline(text: string, stemLatex: boolean): Inline[] {
   let index = 0;
   const flush = () => {
     if (buffer) {
-      out.push({ kind: "text", value: buffer });
+      out.push({ kind: "text", value: decodeEntities(buffer) });
       buffer = "";
     }
   };
@@ -114,6 +168,21 @@ function parseInline(text: string, stemLatex: boolean): Inline[] {
   return out;
 }
 
+function paragraphLines(lines: string[], stemLatex: boolean): Inline[] {
+  const children: Inline[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const hasBreak = / \+$/.test(line);
+    const body = hasBreak ? line.slice(0, -2) : line;
+    children.push(...parseInline(body.trim(), stemLatex));
+    if (i + 1 < lines.length) {
+      if (hasBreak) children.push({ kind: "break" });
+      else children.push({ kind: "text", value: " " });
+    }
+  }
+  return children;
+}
+
 function paragraph(text: string, stemLatex: boolean): Block {
   return { kind: "paragraph", children: parseInline(text.trim(), stemLatex) };
 }
@@ -134,16 +203,35 @@ function collect(
   };
 }
 
+/** Split an AsciiDoc PSV row on unescaped `|` separators. */
+function splitPsvCells(line: string): string[] {
+  const cells: string[] = [];
+  let current = "";
+  let started = false;
+  for (let index = 0; index < line.length; index += 1) {
+    const ch = line[index];
+    if (ch === "\\" && line[index + 1] === "|") {
+      current += "|";
+      index += 1;
+      continue;
+    }
+    if (ch === "|") {
+      if (started) cells.push(current);
+      started = true;
+      current = "";
+      continue;
+    }
+    if (started) current += ch;
+  }
+  if (started) cells.push(current);
+  return cells;
+}
+
 function parseTable(body: string[], header: boolean, stemLatex: boolean): Block | null {
   const rows = body
     .map((line) => line.trim())
     .filter((line) => line.startsWith("|"))
-    .map((line) =>
-      line
-        .split("|")
-        .slice(1)
-        .map((cell) => parseInline(cell.trim(), stemLatex)),
-    )
+    .map((line) => splitPsvCells(line).map((cell) => parseInline(cell.trim(), stemLatex)))
     .filter((row) => row.length > 0);
   if (rows.length === 0) return null;
   const head = header ? (rows.shift() ?? null) : null;
@@ -156,6 +244,66 @@ function parseTable(body: string[], header: boolean, stemLatex: boolean): Block 
   };
 }
 
+interface ParsedListEntry {
+  depth: number;
+  ordered: boolean;
+  item: ListItem;
+}
+
+function buildNestedLists(entries: ParsedListEntry[], start?: number): PasteList[] {
+  const roots: PasteList[] = [];
+  const stack: Array<{ depth: number; list: PasteList }> = [];
+  for (const entry of entries) {
+    while (stack.length > 0 && stack[stack.length - 1].depth > entry.depth) {
+      stack.pop();
+    }
+    const top = stack[stack.length - 1];
+    if (!top) {
+      const list: PasteList = {
+        kind: "list",
+        ordered: entry.ordered,
+        start: entry.ordered ? (start ?? 1) : undefined,
+        items: [entry.item],
+      };
+      roots.push(list);
+      stack.push({ depth: entry.depth, list });
+      continue;
+    }
+    if (top.depth === entry.depth && top.list.ordered === entry.ordered) {
+      top.list.items.push(entry.item);
+      continue;
+    }
+    if (top.depth < entry.depth && top.list.items.length > 0) {
+      const parentItem = top.list.items[top.list.items.length - 1];
+      const childList: PasteList = {
+        kind: "list",
+        ordered: entry.ordered,
+        start: entry.ordered ? 1 : undefined,
+        items: [entry.item],
+      };
+      parentItem.blocks.push(childList);
+      stack.push({ depth: entry.depth, list: childList });
+      continue;
+    }
+    // Same depth but changed list type: start a sibling list.
+    stack.pop();
+    const list: PasteList = {
+      kind: "list",
+      ordered: entry.ordered,
+      start: entry.ordered ? 1 : undefined,
+      items: [entry.item],
+    };
+    const parent = stack[stack.length - 1];
+    if (parent && parent.list.items.length > 0) {
+      parent.list.items[parent.list.items.length - 1].blocks.push(list);
+    } else {
+      roots.push(list);
+    }
+    stack.push({ depth: entry.depth, list });
+  }
+  return roots;
+}
+
 /** Read AsciiDoc into the IR. */
 export function readAsciidoc(source: string): Block[] {
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
@@ -165,6 +313,7 @@ export function readAsciidoc(source: string): Block[] {
   let pendingHeader = false;
   let pendingLatex = false;
   let pendingAdmonition: string | null = null;
+  let pendingStart: number | undefined;
   let index = 0;
 
   const resetPending = () => {
@@ -172,6 +321,7 @@ export function readAsciidoc(source: string): Block[] {
     pendingHeader = false;
     pendingLatex = false;
     pendingAdmonition = null;
+    pendingStart = undefined;
   };
 
   while (index < lines.length) {
@@ -197,12 +347,14 @@ export function readAsciidoc(source: string): Block[] {
       continue;
     }
     if (/^\[.*\]$/.test(trimmed)) {
-      const source = /^\[source(?:,([^\]]+))?\]$/.exec(trimmed);
+      const sourceMatch = /^\[source(?:,([^\]]+))?\]$/.exec(trimmed);
       const stem = /^\[stem(?:,([^\]]+))?\]$/.exec(trimmed);
-      if (source) pendingLanguage = source[1]?.split(",")[0].trim() || null;
+      const startMatch = /\bstart\s*=\s*(\d+)/.exec(trimmed);
+      if (sourceMatch) pendingLanguage = sourceMatch[1]?.split(",")[0].trim() || null;
       else if (trimmed === "[latexmath]") pendingLatex = true;
       else if (stem) pendingLatex = stem[1]?.trim() === "latexmath";
       else if (/options\s*=\s*"?header"?/.test(trimmed)) pendingHeader = true;
+      else if (startMatch) pendingStart = Number.parseInt(startMatch[1], 10);
       else if (/^\[(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$/.test(trimmed)) {
         pendingAdmonition = trimmed.slice(1, -1);
       }
@@ -210,11 +362,11 @@ export function readAsciidoc(source: string): Block[] {
       continue;
     }
 
-    if (trimmed === "----" || trimmed === "...." || trimmed === "++++") {
+    if (/^-{4,}$/.test(trimmed) || trimmed === "...." || trimmed === "++++") {
       const collected = collect(lines, index, trimmed);
       const body = collected.body.join("\n");
       if (trimmed === "++++" && pendingLatex) {
-        blocks.push({ kind: "math", tex: body.trim() });
+        blocks.push({ kind: "math", tex: body.trim(), syntax: "tex" });
       } else {
         blocks.push({
           kind: "code",
@@ -256,11 +408,11 @@ export function readAsciidoc(source: string): Block[] {
       continue;
     }
 
-    const image = /^image::([^\s[]+)\[([^\]]*)\]$/.exec(trimmed);
+    const image = /^image::([^\s[]+)\[((?:\\\]|[^\]])*)\]$/.exec(trimmed);
     if (image) {
       blocks.push({
         kind: "paragraph",
-        children: [{ kind: "image", src: image[1], alt: image[2] }],
+        children: [{ kind: "image", src: image[1], alt: unescapeBracket(image[2]) }],
       });
       resetPending();
       index += 1;
@@ -283,7 +435,7 @@ export function readAsciidoc(source: string): Block[] {
             children: [
               { kind: "strong", children: [{ kind: "text", value: admonition[1] }] },
               { kind: "text", value: ": " },
-              ...parseInline(text.join(" "), stemLatex),
+              ...paragraphLines(text, stemLatex),
             ],
           },
         ],
@@ -307,11 +459,12 @@ export function readAsciidoc(source: string): Block[] {
 
     const listMatch = /^\s*(?:(\*+)|(\.+)|(\d+\.))\s+(.*)$/.exec(line);
     if (listMatch) {
-      const items: ListItem[] = [];
-      const ordered = Boolean(listMatch[2] || listMatch[3]);
+      const entries: ParsedListEntry[] = [];
       while (index < lines.length) {
         const item = /^\s*(?:(\*+)|(\.+)|(\d+\.))\s+(.*)$/.exec(lines[index]);
         if (!item) break;
+        const ordered = Boolean(item[2] || item[3]);
+        const depth = item[1] ? item[1].length : item[2] ? item[2].length : 1;
         let text = item[4];
         let task: ListItem["task"];
         const check = /^\[([ xX])\]\s*(.*)$/.exec(text);
@@ -319,10 +472,10 @@ export function readAsciidoc(source: string): Block[] {
           task = check[1].toLowerCase() === "x" ? "done" : "todo";
           text = check[2];
         }
-        items.push({ blocks: [paragraph(text, stemLatex)], task });
+        entries.push({ depth, ordered, item: { blocks: [paragraph(text, stemLatex)], task } });
         index += 1;
       }
-      blocks.push({ kind: "list", ordered, start: ordered ? 1 : undefined, items });
+      blocks.push(...buildNestedLists(entries, pendingStart));
       resetPending();
       continue;
     }
@@ -336,7 +489,7 @@ export function readAsciidoc(source: string): Block[] {
       if (
         /^={1,6}\s/.test(value) ||
         /^\[.*\]$/.test(value) ||
-        value === "----" ||
+        /^-{4,}$/.test(value) ||
         value === "...." ||
         value === "++++" ||
         value === "____" ||
@@ -359,7 +512,7 @@ export function readAsciidoc(source: string): Block[] {
       index += 1;
       continue;
     }
-    const body = text.join(" ");
+    const children = paragraphLines(text, stemLatex);
     if (pendingAdmonition) {
       blocks.push({
         kind: "quote",
@@ -372,13 +525,13 @@ export function readAsciidoc(source: string): Block[] {
                 children: [{ kind: "text", value: pendingAdmonition }],
               },
               { kind: "text", value: ": " },
-              ...parseInline(body, stemLatex),
+              ...children,
             ],
           },
         ],
       });
     } else {
-      blocks.push(paragraph(body, stemLatex));
+      blocks.push({ kind: "paragraph", children });
     }
     resetPending();
   }
