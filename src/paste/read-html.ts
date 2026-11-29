@@ -4,12 +4,13 @@
 //! already pays for the same parser when an HTML document is opened. The tree is
 //! inert — nothing here creates a DOM or executes markup.
 
-import type { Align, Block, Inline, ListItem, TableRowLayout } from "./ir.ts";
+import type { Align, Block, Inline, ListItem, PasteList, TableRowLayout } from "./ir.ts";
 import { MAX_PASTE_NODES, PasteComplexityError, trimBlocks } from "./ir.ts";
 import {
   clipboardAttribute as attr,
   clipboardHidden as hidden,
   clipboardHtmlTextSource,
+  clipboardStyleProperties,
   clipboardUrl,
   clipboardVisibility,
   parseClipboardHtml,
@@ -81,6 +82,8 @@ const DROP_NAMES = new Set([
 interface Context {
   base: string | null;
   mathNodes: WeakMap<object, Inline[]>;
+  preformatted?: boolean;
+  skipMsoListIgnore?: boolean;
 }
 
 function name(node: AnyNode): string {
@@ -175,6 +178,7 @@ function decodedMathNodes(nodes: AnyNode[]): WeakMap<object, Inline[]> {
     if (
       DROP_NAMES.has(tag) ||
       hidden(node) ||
+      isPreformattedStyle(node) ||
       /^(?:code|kbd|samp|tt|math|mjx-container|br|img)$/.test(tag) ||
       /katex/.test(attr(node, "class") ?? "")
     ) {
@@ -380,14 +384,85 @@ interface StyleFlags {
   sub: boolean;
 }
 
-function styleFlags(node: AnyNode): StyleFlags {
-  const style = (attr(node, "style") ?? "").toLowerCase();
+interface StyleState {
+  strong: boolean | null;
+  em: boolean | null;
+  strike: boolean | null;
+  sup: boolean;
+  sub: boolean;
+}
+
+const NO_STYLE_FLAGS: StyleFlags = {
+  strong: false,
+  em: false,
+  strike: false,
+  sup: false,
+  sub: false,
+};
+
+function styleState(node: AnyNode): StyleState {
+  const props = clipboardStyleProperties(node);
+  const weight = props.get("font-weight") ?? "";
+  let strong: boolean | null = null;
+  if (/^(?:bold|bolder|[6-9]\d{2})$/.test(weight)) strong = true;
+  else if (/^(?:normal|lighter|[1-5]\d{2})$/.test(weight)) strong = false;
+
+  const fontStyle = props.get("font-style") ?? "";
+  let em: boolean | null = null;
+  if (/^(?:italic|oblique)\b/.test(fontStyle)) em = true;
+  else if (fontStyle === "normal") em = false;
+
+  const decoration = props.get("text-decoration-line") ?? props.get("text-decoration") ?? "";
+  let strike: boolean | null = null;
+  if (/\bline-through\b/.test(decoration)) strike = true;
+  else if (/^none\b/.test(decoration)) strike = false;
+
+  const align = props.get("vertical-align") ?? "";
   return {
-    strong: /font-weight\s*:\s*(?:bold|bolder|[6-9]\d{2})/.test(style),
-    em: /font-style\s*:\s*(?:italic|oblique)/.test(style),
-    strike: /text-decoration[^;]*line-through/.test(style),
-    sup: /vertical-align\s*:\s*super/.test(style),
-    sub: /vertical-align\s*:\s*sub/.test(style),
+    strong,
+    em,
+    strike,
+    sup: align === "super",
+    sub: align === "sub",
+  };
+}
+
+function styleFlags(node: AnyNode): StyleFlags {
+  const state = styleState(node);
+  return {
+    strong: state.strong === true,
+    em: state.em === true,
+    strike: state.strike === true,
+    sup: state.sup,
+    sub: state.sub,
+  };
+}
+
+function isDocsWrapper(node: AnyNode): boolean {
+  const tag = name(node);
+  return /^(?:b|strong)$/.test(tag) && /^docs-internal-guid/.test(attr(node, "id") ?? "");
+}
+
+function combinedElementStyle(node: AnyNode): StyleFlags {
+  if (isDocsWrapper(node)) return NO_STYLE_FLAGS;
+  const tag = name(node);
+  const state = styleState(node);
+  return {
+    strong: state.strong ?? (tag === "strong" || tag === "b"),
+    em: state.em ?? (tag === "em" || tag === "i"),
+    strike: state.strike ?? (tag === "s" || tag === "strike" || tag === "del"),
+    sup: tag === "sup" || state.sup,
+    sub: tag === "sub" || state.sub,
+  };
+}
+
+function mergeStyleFlags(a: StyleFlags, b: StyleFlags): StyleFlags {
+  return {
+    strong: a.strong || b.strong,
+    em: a.em || b.em,
+    strike: a.strike || b.strike,
+    sup: a.sup || b.sup,
+    sub: a.sub || b.sub,
   };
 }
 
@@ -395,8 +470,9 @@ function hasStyleFlags(flags: StyleFlags): boolean {
   return flags.strong || flags.em || flags.strike || flags.sup || flags.sub;
 }
 
-function wrapStyleFlags(nodes: Inline[], flags: StyleFlags): Inline[] {
+function wrapStyleFlags(nodes: Inline[], flags: StyleFlags, mark = false): Inline[] {
   let out = nodes;
+  if (mark) out = wrap("mark", out);
   if (flags.sub) out = wrap("sub", out);
   if (flags.sup) out = wrap("sup", out);
   if (flags.strike) out = wrap("strike", out);
@@ -405,18 +481,53 @@ function wrapStyleFlags(nodes: Inline[], flags: StyleFlags): Inline[] {
   return out;
 }
 
-function applyBlockStyle(blocks: Block[], flags: StyleFlags): Block[] {
-  if (!hasStyleFlags(flags)) return blocks;
+function applyBlockStyle(blocks: Block[], flags: StyleFlags, mark = false): Block[] {
+  if (!mark && !hasStyleFlags(flags)) return blocks;
   return blocks.map((block) =>
     block.kind === "paragraph"
-      ? { ...block, children: wrapStyleFlags(block.children, flags) }
+      ? { ...block, children: wrapStyleFlags(block.children, flags, mark) }
       : block,
   );
 }
 
+function hasLinkInline(nodes: readonly Inline[]): boolean {
+  return nodes.some(
+    (node) => node.kind === "link" || ("children" in node && hasLinkInline(node.children)),
+  );
+}
+
+function applyBlockLink(blocks: Block[], href: string, title?: string): Block[] {
+  const wrapChildren = (nodes: Inline[]): Inline[] => {
+    if (!hasVisible(nodes) || hasLinkInline(nodes)) return nodes;
+    return [{ kind: "link", href, title, children: nodes }];
+  };
+  return blocks.map((block) => {
+    if (block.kind === "paragraph" || block.kind === "heading") {
+      return { ...block, children: wrapChildren(block.children) };
+    }
+    if (block.kind === "quote") {
+      return { ...block, blocks: applyBlockLink(block.blocks, href, title) };
+    }
+    if (block.kind === "list") {
+      return {
+        ...block,
+        items: block.items.map((item) => ({
+          ...item,
+          blocks: applyBlockLink(item.blocks, href, title),
+        })),
+      };
+    }
+    return block;
+  });
+}
+
 function isPreformattedStyle(node: AnyNode): boolean {
-  const style = (attr(node, "style") ?? "").toLowerCase();
-  return /\bwhite-space\s*:\s*(?:pre|pre-wrap|break-spaces)\b/.test(style);
+  const whiteSpace = clipboardStyleProperties(node).get("white-space") ?? "";
+  return /^(?:pre|pre-wrap|break-spaces)$/.test(whiteSpace);
+}
+
+function isMsoListIgnore(node: AnyNode): boolean {
+  return clipboardStyleProperties(node).get("mso-list") === "ignore";
 }
 
 function hasInlineFormatting(node: AnyNode): boolean {
@@ -450,8 +561,48 @@ function annotateMath(node: AnyNode): { tex: string | null; display: boolean } {
     /katex-display/.test(attr(node, "class") ?? "") ||
     (name(node.parentNode) === "span" &&
       /katex-display/.test(attr(node.parentNode, "class") ?? "")) ||
-    /display/.test(attr(node, "mode") ?? "");
+    /display/.test(attr(node, "mode") ?? "") ||
+    /^(?:block|display)$/i.test(attr(node, "display") ?? "");
   return { tex, display };
+}
+
+function isDisplayMathNode(node: AnyNode): boolean {
+  const tag = name(node);
+  if ((tag === "span" || tag === "div") && /katex-display/.test(attr(node, "class") ?? "")) {
+    return annotateMath(node).tex !== null;
+  }
+  if (tag === "math" && /^(?:block|display)$/i.test(attr(node, "display") ?? "")) {
+    return annotateMath(node).tex !== null;
+  }
+  return false;
+}
+
+function isOpaqueInlineElement(node: AnyNode): boolean {
+  const tag = name(node);
+  return (
+    tag === "code" ||
+    tag === "kbd" ||
+    tag === "samp" ||
+    tag === "tt" ||
+    tag === "math" ||
+    tag === "mjx-container" ||
+    (tag === "span" && /katex/.test(attr(node, "class") ?? ""))
+  );
+}
+
+function isBlockElement(node: AnyNode): boolean {
+  return BLOCK_NAMES.has(name(node)) || isDisplayMathNode(node);
+}
+
+function containsBlock(node: AnyNode): boolean {
+  for (const child of children(node)) {
+    const tag = name(child);
+    if (tag === "#text" || tag === "#comment") continue;
+    if (DROP_NAMES.has(tag) || hidden(child)) continue;
+    if (isBlockElement(child)) return true;
+    if (!isOpaqueInlineElement(child) && containsBlock(child)) return true;
+  }
+  return false;
 }
 
 function mathInline(node: AnyNode): Inline[] {
@@ -508,14 +659,27 @@ function imageNode(node: AnyNode, ctx: Context): Inline[] {
   ];
 }
 
+function preformattedInlineText(raw: string): Inline[] {
+  const lines = raw.replace(/\r\n?/g, "\n").split("\n");
+  const out: Inline[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    if (index > 0) out.push({ kind: "break" });
+    const segment = lines[index].replace(/\u00a0/g, " ");
+    if (segment) out.push({ kind: "text", value: segment });
+  }
+  return out;
+}
+
 function convertInline(node: AnyNode, ctx: Context): Inline[] {
   const tag = name(node);
   if (tag === "#text") {
+    if (ctx.preformatted) return preformattedInlineText(String(node.value ?? ""));
     const value = cleanText(String(node.value ?? ""));
     return ctx.mathNodes.get(node) ?? (value ? [{ kind: "text", value }] : []);
   }
   if (tag === "#comment") return [];
   if (DROP_NAMES.has(tag) || hidden(node)) return [];
+  if (ctx.skipMsoListIgnore && isMsoListIgnore(node)) return [];
   if (tag === "br") return [{ kind: "break" }];
   if (tag === "img") return imageNode(node, ctx);
   if (
@@ -534,7 +698,8 @@ function convertInline(node: AnyNode, ctx: Context): Inline[] {
     const value = textContent(node).replace(/\u00a0/g, " ");
     return value ? [{ kind: "code", value }] : [];
   }
-  const kids = joinText(children(node).flatMap((child) => convertInline(child, ctx)));
+  const childCtx = isPreformattedStyle(node) ? { ...ctx, preformatted: true } : ctx;
+  const kids = joinText(children(node).flatMap((child) => convertInline(child, childCtx)));
   const flags = styleFlags(node);
   if (tag === "a") {
     const href = clipboardUrl(attr(node, "href"), ctx.base);
@@ -546,25 +711,15 @@ function convertInline(node: AnyNode, ctx: Context): Inline[] {
   }
   // Google Docs wraps the whole fragment in a bold element whose own style is
   // normal; treating it as bold would embolden the entire paste.
-  const docsWrapper =
-    /^(b|strong)$/.test(tag) && /^docs-internal-guid/.test(attr(node, "id") ?? "");
-  if (docsWrapper) return kids;
+  if (isDocsWrapper(node)) return kids;
   if (tag === "mark") {
     return wrapStyleFlags(wrap("mark", kids), flags);
   }
-  const combined: StyleFlags = {
-    strong: tag === "strong" || tag === "b" || flags.strong,
-    em: tag === "em" || tag === "i" || flags.em,
-    strike: tag === "s" || tag === "strike" || tag === "del" || flags.strike,
-    sup: tag === "sup" || flags.sup,
-    sub: tag === "sub" || flags.sub,
-  };
-  return wrapStyleFlags(kids, combined);
+  return wrapStyleFlags(kids, combinedElementStyle(node));
 }
 
 function inlineFrom(node: AnyNode, ctx: Context): Inline[] {
-  const tag = name(node);
-  if (BLOCK_NAMES.has(tag)) return [];
+  if (isBlockElement(node)) return [];
   // No edge trim here: this node is one piece of the block's inline flow, and
   // the space between it and its sibling text belongs to that flow.
   return joinText(convertInline(node, ctx));
@@ -583,8 +738,8 @@ function codeLanguage(pre: AnyNode): string | null {
 function alignOf(node: AnyNode): Align {
   const direct = (attr(node, "align") ?? "").toLowerCase();
   if (direct === "left" || direct === "center" || direct === "right") return direct;
-  const match = /text-align\s*:\s*(left|center|right)/i.exec(attr(node, "style") ?? "");
-  if (match) return match[1].toLowerCase() as Align;
+  const textAlign = clipboardStyleProperties(node).get("text-align");
+  if (textAlign === "left" || textAlign === "center" || textAlign === "right") return textAlign;
   return null;
 }
 
@@ -592,9 +747,28 @@ function tableCellContent(nodes: AnyNode[], ctx: Context): Inline[] {
   const result: Inline[] = [];
   let afterBlock = false;
   for (const node of nodes) {
-    if (hidden(node)) continue;
-    const block = BLOCK_NAMES.has(name(node));
-    const content = block ? tableCellContent(children(node), ctx) : convertInline(node, ctx);
+    const tag = name(node);
+    if (DROP_NAMES.has(tag) || hidden(node)) continue;
+    const block = isBlockElement(node) || (!isOpaqueInlineElement(node) && containsBlock(node));
+    let content: Inline[];
+    if (block) {
+      const childCtx = isPreformattedStyle(node) ? { ...ctx, preformatted: true } : ctx;
+      content = wrapStyleFlags(
+        tableCellContent(children(node), childCtx),
+        combinedElementStyle(node),
+        tag === "mark",
+      );
+      if (tag === "a") {
+        const href = clipboardUrl(attr(node, "href"), ctx.base);
+        if (href && hasVisible(content) && !hasLinkInline(content)) {
+          content = [
+            { kind: "link", href, title: attr(node, "title") ?? undefined, children: content },
+          ];
+        }
+      }
+    } else {
+      content = convertInline(node, ctx);
+    }
     if (!hasVisible(content) && (block || afterBlock)) continue;
     if (result.length > 0 && (block || afterBlock)) result.push({ kind: "break" });
     result.push(...content);
@@ -675,7 +849,13 @@ function tableBlock(node: AnyNode, ctx: Context): Block[] {
               ? scope
               : undefined,
         });
-        line[column] = emptyRow || hidden(cell) ? [] : tableCellContent(children(cell), ctx);
+        if (emptyRow || hidden(cell)) {
+          line[column] = [];
+        } else {
+          const cellFlags = styleFlags(cell);
+          const applied = name(cell) === "th" ? { ...cellFlags, strong: false } : cellFlags;
+          line[column] = wrapStyleFlags(tableCellContent(children(cell), ctx), applied);
+        }
         column = end;
       }
       converted.push(line);
@@ -722,27 +902,332 @@ function ownTask(node: AnyNode): ListItem["task"] {
   }
 }
 
+type ListEntry =
+  | {
+      kind: "item";
+      item: ListItem;
+      indentKind: "aria" | "quill" | null;
+      indentLevel: number | null;
+      quillList: string | null;
+    }
+  | { kind: "sublist"; blocks: Block[] }
+  | { kind: "extra"; blocks: Block[] };
+
+function liIndent(node: AnyNode): { kind: "aria" | "quill" | null; level: number | null } {
+  const cls = attr(node, "class") ?? "";
+  const quill = /\bql-indent-(\d+)\b/i.exec(cls);
+  if (quill) {
+    const level = Number.parseInt(quill[1], 10);
+    if (Number.isSafeInteger(level) && level >= 0) return { kind: "quill", level };
+  }
+  const dataIndent = listInteger(attr(node, "data-stringify-indent") ?? attr(node, "data-indent"));
+  if (dataIndent !== undefined && dataIndent >= 0) return { kind: "quill", level: dataIndent };
+  const aria = listInteger(attr(node, "aria-level"));
+  if (aria !== undefined && aria >= 1) return { kind: "aria", level: aria };
+  return { kind: null, level: null };
+}
+
+function containsListEntry(node: AnyNode): boolean {
+  for (const child of children(node)) {
+    const tag = name(child);
+    if (tag === "#text" || tag === "#comment") continue;
+    if (DROP_NAMES.has(tag) || hidden(child)) continue;
+    if (tag === "li" || tag === "ul" || tag === "ol") return true;
+    if (tag === "table" || tag === "blockquote") continue;
+    if (!isOpaqueInlineElement(child) && containsListEntry(child)) return true;
+  }
+  return false;
+}
+
+function convertListItem(
+  li: AnyNode,
+  ctx: Context,
+  ordered: boolean,
+  inheritedFlags: StyleFlags,
+): ListEntry {
+  const flags = mergeStyleFlags(inheritedFlags, styleFlags(li));
+  let blocks = convertBlocks(children(li), ctx);
+  if (blocks.length === 0) {
+    const inline = children(li).flatMap((child) => convertInline(child, ctx));
+    blocks = paragraphBlocks(inline);
+  }
+  blocks = applyBlockStyle(blocks, flags);
+  const quillList = (attr(li, "data-list") ?? "").toLowerCase() || null;
+  const task =
+    ownTask(li) ??
+    (quillList === "checked" ? "done" : quillList === "unchecked" ? "todo" : undefined);
+  const { kind: indentKind, level: indentLevel } = liIndent(li);
+  return {
+    kind: "item",
+    item: {
+      blocks,
+      task,
+      value: ordered ? listInteger(attr(li, "value")) : undefined,
+    },
+    indentKind,
+    indentLevel,
+    quillList,
+  };
+}
+
+function buildListBlocks(
+  rawNodes: AnyNode[],
+  ctx: Context,
+  options: { ordered: boolean; startAttr: number | undefined; reversed: boolean },
+): Block[] {
+  const entries: ListEntry[] = [];
+  let strayInline: Inline[] = [];
+  const flushStray = () => {
+    if (!strayInline.length) return;
+    const blocks = paragraphBlocks(strayInline);
+    strayInline = [];
+    if (blocks.length) entries.push({ kind: "extra", blocks });
+  };
+  const collect = (nodes: AnyNode[], inheritedFlags: StyleFlags) => {
+    for (const child of nodes) {
+      const tag = name(child);
+      if (tag === "#comment") continue;
+      if (tag === "#text") {
+        if (String(child.value ?? "").trim() !== "") {
+          strayInline.push(...inlineFrom(child, ctx));
+        }
+        continue;
+      }
+      if (DROP_NAMES.has(tag) || hidden(child)) continue;
+      if (tag === "li") {
+        flushStray();
+        entries.push(convertListItem(child, ctx, options.ordered, inheritedFlags));
+        continue;
+      }
+      if (tag === "ul" || tag === "ol") {
+        flushStray();
+        const nested = listBlock(child, ctx);
+        if (nested.length) entries.push({ kind: "sublist", blocks: nested });
+        continue;
+      }
+      if (!isOpaqueInlineElement(child) && containsListEntry(child)) {
+        flushStray();
+        const nextFlags = mergeStyleFlags(inheritedFlags, combinedElementStyle(child));
+        collect(children(child), nextFlags);
+        continue;
+      }
+      if (isBlockElement(child) || (!isOpaqueInlineElement(child) && containsBlock(child))) {
+        flushStray();
+        const blocks = convertBlocks([child], ctx);
+        if (blocks.length) entries.push({ kind: "extra", blocks });
+        continue;
+      }
+      strayInline.push(...inlineFrom(child, ctx));
+    }
+  };
+  collect(rawNodes, NO_STYLE_FLAGS);
+  flushStray();
+
+  const itemEntries = entries.filter((entry) => entry.kind === "item");
+  const hasQuillIndent = itemEntries.some((entry) => entry.indentKind === "quill");
+  const hasAriaLevel = !hasQuillIndent && itemEntries.some((entry) => entry.indentKind === "aria");
+  const levelOf = (entry: Extract<ListEntry, { kind: "item" }>): number => {
+    if (hasQuillIndent) return entry.indentKind === "quill" ? (entry.indentLevel ?? 0) : 0;
+    if (hasAriaLevel) return entry.indentKind === "aria" ? (entry.indentLevel ?? 1) : 1;
+    return 0;
+  };
+  const baseLevel =
+    itemEntries.length > 0 && (hasQuillIndent || hasAriaLevel)
+      ? Math.min(...itemEntries.map(levelOf))
+      : 0;
+  const topItems = itemEntries.filter((entry) => Math.max(0, levelOf(entry) - baseLevel) === 0);
+  const quillBulletOverride =
+    options.ordered &&
+    options.startAttr === undefined &&
+    !options.reversed &&
+    topItems.length > 0 &&
+    topItems.every(
+      (entry) =>
+        entry.quillList === "bullet" ||
+        entry.quillList === "checked" ||
+        entry.quillList === "unchecked",
+    );
+  const rootOrdered = quillBulletOverride ? false : options.ordered;
+
+  const leading: Block[] = [];
+  const stack: PasteList[] = [];
+  const lastItem = (): ListItem | undefined => {
+    const current = stack[stack.length - 1];
+    return current?.items[current.items.length - 1];
+  };
+
+  for (const entry of entries) {
+    if (entry.kind === "item") {
+      const relDepth = Math.max(0, levelOf(entry) - baseLevel);
+      if (stack.length === 0) {
+        stack.push({
+          kind: "list",
+          ordered: rootOrdered,
+          start: undefined,
+          reversed: rootOrdered && options.reversed,
+          items: [],
+        });
+      }
+      const target = Math.min(relDepth, stack.length);
+      while (stack.length - 1 > target) stack.pop();
+      if (target > stack.length - 1) {
+        const parentItem = lastItem();
+        if (parentItem) {
+          const childOrdered =
+            entry.quillList === "bullet" ||
+            entry.quillList === "checked" ||
+            entry.quillList === "unchecked"
+              ? false
+              : entry.quillList === "ordered"
+                ? true
+                : rootOrdered;
+          const childList: PasteList = {
+            kind: "list",
+            ordered: childOrdered,
+            start: childOrdered ? 1 : undefined,
+            reversed: false,
+            items: [],
+          };
+          parentItem.blocks.push(childList);
+          stack.push(childList);
+        }
+      }
+      stack[stack.length - 1].items.push(entry.item);
+      continue;
+    }
+    const parentItem = lastItem();
+    if (parentItem) {
+      parentItem.blocks.push(...entry.blocks);
+    } else {
+      leading.push(...entry.blocks);
+    }
+  }
+
+  if (stack.length > 0) {
+    const rootList = stack[0];
+    if (rootList.ordered) {
+      rootList.start = options.startAttr ?? (rootList.reversed ? rootList.items.length : 1);
+    }
+    leading.push(rootList);
+  }
+  return leading;
+}
+
 function listBlock(node: AnyNode, ctx: Context): Block[] {
   const ordered = name(node) === "ol";
   const reversed = ordered && hasAttr(node, "reversed");
-  const entries = children(node).filter((child) => name(child) === "li" && !hidden(child));
-  const start = ordered
-    ? (listInteger(attr(node, "start")) ?? (reversed ? entries.length : 1))
-    : undefined;
-  const items: ListItem[] = [];
-  for (const li of entries) {
-    const blocks = convertBlocks(children(li), ctx);
-    if (blocks.length === 0) {
-      const inline = children(li).flatMap((child) => convertInline(child, ctx));
-      blocks.push(...paragraphBlocks(inline));
-    }
-    items.push({
-      blocks,
-      task: ownTask(li),
-      value: ordered ? listInteger(attr(li, "value")) : undefined,
-    });
+  const startAttr = ordered ? listInteger(attr(node, "start")) : undefined;
+  return buildListBlocks(children(node), ctx, { ordered, startAttr, reversed });
+}
+
+interface MsoListMeta {
+  listId: string;
+  level: number;
+  ordered: boolean;
+  startNumber?: number;
+}
+
+function findMsoListMarker(node: AnyNode): string {
+  for (const child of children(node)) {
+    const tag = name(child);
+    if (tag === "#text" || tag === "#comment") continue;
+    if (DROP_NAMES.has(tag) || hidden(child)) continue;
+    if (isMsoListIgnore(child))
+      return textContent(child)
+        .replace(/\u00a0/g, " ")
+        .trim();
+    const nested = findMsoListMarker(child);
+    if (nested) return nested;
   }
-  return items.length ? [{ kind: "list", ordered, start, reversed, items }] : [];
+  return "";
+}
+
+function msoListMeta(node: AnyNode): MsoListMeta | null {
+  const tag = name(node);
+  if (tag !== "p" && tag !== "div") return null;
+  if (hidden(node)) return null;
+  const raw = clipboardStyleProperties(node).get("mso-list") ?? "";
+  const match = /^(l\d+)\s+level(\d+)/i.exec(raw);
+  if (!match) return null;
+  const level = Math.max(1, Number.parseInt(match[2], 10) || 1);
+  const marker = findMsoListMarker(node);
+  const numeric = /^(\d+)[.)]$/.exec(marker);
+  if (numeric) {
+    const startNumber = Number.parseInt(numeric[1], 10);
+    return {
+      listId: match[1].toLowerCase(),
+      level,
+      ordered: true,
+      startNumber: Number.isSafeInteger(startNumber) ? startNumber : undefined,
+    };
+  }
+  const orderedAlpha = /^(?:[a-z]|[ivxlcdm]+)[.)]$/i.test(marker);
+  return { listId: match[1].toLowerCase(), level, ordered: orderedAlpha };
+}
+
+function buildMsoListBlocks(nodes: AnyNode[], ctx: Context): Block[] {
+  const parsed = nodes
+    .map((node) => ({ node, meta: msoListMeta(node) }))
+    .filter((entry): entry is { node: AnyNode; meta: MsoListMeta } => entry.meta !== null);
+  if (parsed.length === 0) return [];
+  const baseLevel = Math.min(...parsed.map((entry) => entry.meta.level));
+  const out: Block[] = [];
+  let currentRootId: string | null = null;
+  let stack: PasteList[] = [];
+  const flushRoot = () => {
+    if (stack.length > 0) {
+      out.push(stack[0]);
+      stack = [];
+      currentRootId = null;
+    }
+  };
+  const itemCtx: Context = { ...ctx, skipMsoListIgnore: true };
+  for (const { node, meta } of parsed) {
+    const relDepth = Math.max(0, meta.level - baseLevel);
+    const rawBlocks =
+      name(node) === "p"
+        ? paragraphBlocks(children(node).flatMap((child) => convertInline(child, itemCtx)))
+        : convertBlocks(children(node), itemCtx);
+    const blocks = applyBlockStyle(rawBlocks, styleFlags(node));
+    const item: ListItem = { blocks };
+    if (
+      relDepth === 0 &&
+      stack.length > 0 &&
+      (meta.listId !== currentRootId || meta.ordered !== stack[0].ordered)
+    ) {
+      flushRoot();
+    }
+    if (stack.length === 0) {
+      currentRootId = meta.listId;
+      stack.push({
+        kind: "list",
+        ordered: meta.ordered,
+        start: meta.ordered ? (meta.startNumber ?? 1) : undefined,
+        reversed: false,
+        items: [],
+      });
+    }
+    const target = Math.min(relDepth, stack.length);
+    while (stack.length - 1 > target) stack.pop();
+    if (target > stack.length - 1) {
+      const parentList = stack[stack.length - 1];
+      const parentItem = parentList.items[parentList.items.length - 1];
+      if (parentItem) {
+        const childList: PasteList = {
+          kind: "list",
+          ordered: meta.ordered,
+          start: meta.ordered ? (meta.startNumber ?? 1) : undefined,
+          reversed: false,
+          items: [],
+        };
+        parentItem.blocks.push(childList);
+        stack.push(childList);
+      }
+    }
+    stack[stack.length - 1].items.push(item);
+  }
+  flushRoot();
+  return out;
 }
 
 function blockNode(node: AnyNode, ctx: Context): Block[] {
@@ -760,7 +1245,8 @@ function blockNode(node: AnyNode, ctx: Context): Block[] {
         return [{ kind: "code", language: null, text }];
       }
     }
-    const body = children(node).flatMap((child) => convertInline(child, ctx));
+    const childCtx = isPreformattedStyle(node) ? { ...ctx, preformatted: true } : ctx;
+    const body = children(node).flatMap((child) => convertInline(child, childCtx));
     return applyBlockStyle(paragraphBlocks(body), styleFlags(node));
   }
   if (tag === "ul" || tag === "ol") return listBlock(node, ctx);
@@ -777,27 +1263,34 @@ function blockNode(node: AnyNode, ctx: Context): Block[] {
   if (tag === "table") return tableBlock(node, ctx);
   if (tag === "hr") return [{ kind: "rule" }];
   if (tag === "figure") {
-    const out = convertBlocks(children(node), ctx);
-    return out;
+    return convertBlocks(children(node), ctx);
   }
   if (tag === "dl") {
     const out: Block[] = [];
-    for (const child of children(node)) {
-      if (name(child) === "dt") {
-        const body = trimFlow(children(child).flatMap((entry) => convertInline(entry, ctx)));
-        if (body.length)
-          out.push({ kind: "paragraph", children: [{ kind: "strong", children: body }] });
-      } else if (name(child) === "dd") {
-        out.push(...convertBlocks(children(child), ctx));
+    const visitDl = (parent: AnyNode) => {
+      for (const child of children(parent)) {
+        const childTag = name(child);
+        if (DROP_NAMES.has(childTag) || hidden(child)) continue;
+        if (childTag === "div") {
+          visitDl(child);
+        } else if (childTag === "dt") {
+          const body = trimFlow(children(child).flatMap((entry) => convertInline(entry, ctx)));
+          if (body.length) {
+            out.push({ kind: "paragraph", children: [{ kind: "strong", children: body }] });
+          }
+        } else if (childTag === "dd") {
+          out.push(...convertBlocks(children(child), ctx));
+        }
       }
-    }
+    };
+    visitDl(node);
     return out;
   }
   if ((tag === "span" || tag === "div") && /katex-display/.test(attr(node, "class") ?? "")) {
     const { tex } = annotateMath(node);
     return tex ? [{ kind: "math", tex }] : [];
   }
-  if (tag === "math" && /display/.test(attr(node, "display") ?? "")) {
+  if (tag === "math" && /^(?:block|display)$/i.test(attr(node, "display") ?? "")) {
     const { tex } = annotateMath(node);
     return tex ? [{ kind: "math", tex }] : [];
   }
@@ -808,7 +1301,105 @@ function blockNode(node: AnyNode, ctx: Context): Block[] {
     }
   }
   // A generic block wrapper: recurse so its paragraphs and lists survive.
-  return applyBlockStyle(convertBlocks(children(node), ctx), styleFlags(node));
+  const childCtx = isPreformattedStyle(node) ? { ...ctx, preformatted: true } : ctx;
+  return applyBlockStyle(convertBlocks(children(node), childCtx), styleFlags(node));
+}
+
+function listDataIndent(node: AnyNode): number | null {
+  const tag = name(node);
+  if (tag !== "ul" && tag !== "ol") return null;
+  const value = listInteger(attr(node, "data-indent"));
+  return value !== undefined && value >= 0 ? value : null;
+}
+
+function buildIndentedSiblingLists(nodes: AnyNode[], ctx: Context): Block[] {
+  const converted = nodes
+    .map((node) => ({
+      indent: listDataIndent(node) ?? 0,
+      blocks: listBlock(node, ctx),
+    }))
+    .filter((entry) => entry.blocks.length > 0);
+  if (converted.length === 0) return [];
+  const baseIndent = Math.min(...converted.map((entry) => entry.indent));
+  const out: Block[] = [];
+  const stack: PasteList[] = [];
+  const flushRoot = () => {
+    if (stack.length > 0) {
+      out.push(stack[0]);
+      stack.length = 0;
+    }
+  };
+  for (const { indent, blocks } of converted) {
+    const relDepth = Math.max(0, indent - baseIndent);
+    for (const block of blocks) {
+      if (block.kind !== "list") {
+        flushRoot();
+        out.push(block);
+        continue;
+      }
+      if (relDepth === 0) {
+        const root = stack[0];
+        if (
+          root &&
+          root.ordered === block.ordered &&
+          !root.reversed &&
+          !block.reversed &&
+          (block.start ?? 1) === 1
+        ) {
+          stack.length = 1;
+          root.items.push(...block.items);
+        } else {
+          flushRoot();
+          stack.push(block);
+        }
+        continue;
+      }
+      if (stack.length === 0) {
+        stack.push(block);
+        continue;
+      }
+      const target = Math.min(relDepth, stack.length);
+      while (stack.length - 1 > target) stack.pop();
+      if (target === stack.length - 1) {
+        const current = stack[stack.length - 1];
+        if (
+          current.ordered === block.ordered &&
+          !current.reversed &&
+          !block.reversed &&
+          (block.start ?? 1) === 1
+        ) {
+          current.items.push(...block.items);
+        } else {
+          const parentList = stack[stack.length - 2];
+          const parentItem = parentList?.items[parentList.items.length - 1];
+          if (parentItem) {
+            parentItem.blocks.push(block);
+            stack[stack.length - 1] = block;
+          } else {
+            flushRoot();
+            stack.push(block);
+          }
+        }
+      } else {
+        const parentList = stack[stack.length - 1];
+        const parentItem = parentList.items[parentList.items.length - 1];
+        if (parentItem) {
+          parentItem.blocks.push(block);
+          stack.push(block);
+        } else {
+          flushRoot();
+          stack.push(block);
+        }
+      }
+    }
+  }
+  flushRoot();
+  return out;
+}
+
+function isSkippableGap(node: AnyNode): boolean {
+  const tag = name(node);
+  return tag === "#comment" || (tag === "#text" && String(node.value ?? "").trim() === "");
 }
 
 function convertBlocks(nodes: AnyNode[], ctx: Context): Block[] {
@@ -819,9 +1410,96 @@ function convertBlocks(nodes: AnyNode[], ctx: Context): Block[] {
     inline = [];
     out.push(...paragraphBlocks(body));
   };
-  for (const node of nodes) {
+  for (let index = 0; index < nodes.length; index += 1) {
+    const node = nodes[index];
     const tag = name(node);
-    if (tag === "#text" || tag === "#comment" || !BLOCK_NAMES.has(tag)) {
+    if (tag === "#text" || tag === "#comment") {
+      inline.push(...inlineFrom(node, ctx));
+      continue;
+    }
+    if (DROP_NAMES.has(tag) || hidden(node)) continue;
+    // Orphan `<li>` elements outside `<ul>`/`<ol>` (for example a partial
+    // selection from a list) still form a list, along with adjacent sublists.
+    if (tag === "li") {
+      flush();
+      const group: AnyNode[] = [node];
+      let next = index + 1;
+      while (next < nodes.length) {
+        let probe = next;
+        while (probe < nodes.length && isSkippableGap(nodes[probe])) probe += 1;
+        if (probe >= nodes.length) break;
+        const probeTag = name(nodes[probe]);
+        if (probeTag === "li" || probeTag === "ul" || probeTag === "ol") {
+          group.push(nodes[probe]);
+          index = probe;
+          next = probe + 1;
+        } else {
+          break;
+        }
+      }
+      out.push(
+        ...buildListBlocks(group, ctx, { ordered: false, startAttr: undefined, reversed: false }),
+      );
+      continue;
+    }
+    // Word and Outlook emit lists as consecutive `<p style="mso-list:...">`
+    // paragraphs rather than `<ul>`/`<ol>`.
+    if (msoListMeta(node) !== null) {
+      flush();
+      const group: AnyNode[] = [node];
+      let next = index + 1;
+      while (next < nodes.length) {
+        let probe = next;
+        while (probe < nodes.length && isSkippableGap(nodes[probe])) probe += 1;
+        if (probe >= nodes.length) break;
+        if (msoListMeta(nodes[probe]) !== null) {
+          group.push(nodes[probe]);
+          index = probe;
+          next = probe + 1;
+        } else {
+          break;
+        }
+      }
+      out.push(...buildMsoListBlocks(group, ctx));
+      continue;
+    }
+    // Slack and similar editors emit nested lists as adjacent `<ul>`/`<ol>`
+    // siblings carrying `data-indent="0"`, `"1"`, ...
+    if (listDataIndent(node) !== null) {
+      flush();
+      const group: AnyNode[] = [node];
+      let next = index + 1;
+      while (next < nodes.length) {
+        let probe = next;
+        while (probe < nodes.length && isSkippableGap(nodes[probe])) probe += 1;
+        if (probe >= nodes.length) break;
+        if (listDataIndent(nodes[probe]) !== null) {
+          group.push(nodes[probe]);
+          index = probe;
+          next = probe + 1;
+        } else {
+          break;
+        }
+      }
+      out.push(...buildIndentedSiblingLists(group, ctx));
+      continue;
+    }
+    if (!isBlockElement(node)) {
+      if (!isOpaqueInlineElement(node) && containsBlock(node)) {
+        flush();
+        const childCtx = isPreformattedStyle(node) ? { ...ctx, preformatted: true } : ctx;
+        let inner = applyBlockStyle(
+          convertBlocks(children(node), childCtx),
+          combinedElementStyle(node),
+          tag === "mark",
+        );
+        if (tag === "a") {
+          const href = clipboardUrl(attr(node, "href"), ctx.base);
+          if (href) inner = applyBlockLink(inner, href, attr(node, "title") ?? undefined);
+        }
+        out.push(...inner);
+        continue;
+      }
       inline.push(...inlineFrom(node, ctx));
       continue;
     }

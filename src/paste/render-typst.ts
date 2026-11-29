@@ -192,6 +192,24 @@ function renderInline(
   return out;
 }
 
+function renderListItemBlocks(blocks: readonly Block[], options: RenderTypstOptions): string {
+  const pieces: { kind: Block["kind"]; text: string }[] = [];
+  for (const block of blocks) {
+    const text = renderBlocks([block], options).trim();
+    if (text) pieces.push({ kind: block.kind, text });
+  }
+  let out = "";
+  for (let index = 0; index < pieces.length; index += 1) {
+    if (index > 0) {
+      const prev = pieces[index - 1].kind;
+      const curr = pieces[index].kind;
+      out += curr === "list" && (prev === "paragraph" || prev === "list") ? "\n" : "\n\n";
+    }
+    out += pieces[index].text;
+  }
+  return out;
+}
+
 function renderList(block: PasteList, options: RenderTypstOptions): string {
   const numbers = block.ordered ? listNumbers(block) : [];
   const explicit =
@@ -201,7 +219,7 @@ function renderList(block: PasteList, options: RenderTypstOptions): string {
       block.items.some((item) => item.value !== undefined));
   const bodies = block.items.map((item) => {
     const task = item.task === "done" ? "☑ " : item.task === "todo" ? "☐ " : "";
-    return task + renderBlocks(item.blocks, options).trim();
+    return task + renderListItemBlocks(item.blocks, options);
   });
   if (numbers.some((number) => number < 0)) {
     // Typst rejects negative enum counters. Keep the labels visible in both
@@ -231,7 +249,7 @@ function renderList(block: PasteList, options: RenderTypstOptions): string {
     const bodyLines = body.split("\n");
     lines.push(marker + bodyLines[0]);
     const indent = " ".repeat(marker.length);
-    for (const line of bodyLines.slice(1)) lines.push(`${indent}${line}`);
+    for (const line of bodyLines.slice(1)) lines.push(line ? `${indent}${line}` : "");
   }
   return lines.join("\n");
 }

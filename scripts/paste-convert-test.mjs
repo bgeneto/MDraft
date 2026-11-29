@@ -1602,6 +1602,251 @@ console.log("\n=== rich paste list counters and task ownership ===");
   );
 }
 
+console.log("\n=== real-world HTML clipboard containers, nested lists, styles and selections ===");
+{
+  const gmailHtml =
+    '<html><div style="font-weight: 400; font-family: Cambria, Georgia, serif; color: rgb(0, 0, 0)">' +
+    "Opening summary sentence." +
+    '</div><ul style="font-weight: 400;">' +
+    '<li style="margin-left: 15px;"><b>Primary One: </b>Top detail one.</li>' +
+    "<ul>" +
+    '<li style="margin-left: 15px;"><b>Detail 1A: </b>Nested detail alpha.</li>' +
+    '<li style="margin-left: 15px;"><b>Detail 1B: </b>Nested detail beta.</li>' +
+    "</ul>" +
+    '<li style="margin-left: 15px;"><b>Primary Two: </b>Top detail two.</li>' +
+    "<ul>" +
+    '<li style="margin-left: 15px;"><b>Detail 2A: </b>Nested detail gamma.</li>' +
+    "</ul>" +
+    "</ul></html>";
+
+  const gmailMd = await planPaste(payload(gmailHtml), "markdown");
+  const gmailMdDom = await renderedMarkdown(gmailMd?.text ?? "");
+  const gmailTopUl = htmlNodes(gmailMdDom, "ul")[0];
+  const gmailTopLis = gmailTopUl?.childNodes.filter((node) => node.nodeName === "li") ?? [];
+  check(
+    gmailTopLis.length === 2 &&
+      htmlNodes(gmailMdDom, "li").length === 5 &&
+      htmlNodes(htmlNodes(gmailTopLis[0], "ul")[0], "li").length === 2 &&
+      htmlNodes(htmlNodes(gmailTopLis[1], "ul")[0], "li").length === 1 &&
+      !gmailMd?.text.includes("\n  \n"),
+    "Gmail sibling nested <ul> preserves all nested items as a tight Markdown list",
+    gmailMd?.text,
+  );
+  const gmailAdoc = await planPaste(payload(gmailHtml), "asciidoc");
+  const gmailAdocDom = await renderedAsciidoc(gmailAdoc?.text ?? "");
+  check(
+    htmlNodes(gmailAdocDom, "li").length === 5 && htmlNodes(gmailAdocDom, "ul").length === 3,
+    "Gmail sibling nested <ul> preserves nested structure in AsciiDoc",
+    gmailAdoc?.text,
+  );
+  const gmailTypst = await planPaste(payload(gmailHtml), "typst");
+  check(
+    gmailTypst?.text.includes("- *Primary One:* Top detail one.\n  - *Detail 1A:*") &&
+      gmailTypst.text.includes("- *Primary Two:* Top detail two.\n  - *Detail 2A:*"),
+    "Gmail sibling nested <ul> preserves nested structure in Typst",
+    gmailTypst?.text,
+  );
+  const gmailLatex = await planPaste(payload(gmailHtml), "latex");
+  check(
+    (gmailLatex?.text.match(/\\begin\{itemize\}/g)?.length ?? 0) === 3 &&
+      (gmailLatex?.text.match(/\\item\b/g)?.length ?? 0) === 5,
+    "Gmail sibling nested <ul> preserves nested structure in LaTeX",
+    gmailLatex?.text,
+  );
+
+  const threeLevelSibling =
+    "<ul><li>Level 1</li><ul><li>Level 2</li><ul><li>Level 3</li></ul></ul></ul>";
+  const threeLevelMd = await planPaste(payload(threeLevelSibling), "markdown");
+  check(
+    threeLevelMd?.text === "- Level 1\n  - Level 2\n    - Level 3",
+    "three-level sibling <ul> nests cleanly to depth 3",
+    threeLevelMd?.text,
+  );
+
+  const leadingNested = "<ul><ul><li>Leading child</li></ul><li>Top item</li></ul>";
+  const leadingMd = await planPaste(payload(leadingNested), "markdown");
+  const leadingDom = await renderedMarkdown(leadingMd?.text ?? "");
+  check(
+    htmlNodes(leadingDom, "li").length === 2 &&
+      htmlText(leadingDom).includes("Leading child") &&
+      htmlText(leadingDom).includes("Top item"),
+    "leading nested <ul> without a preceding <li> keeps all items without empty bullets",
+    leadingMd?.text,
+  );
+
+  const docsHtml =
+    '<b style="font-weight:normal;" id="docs-internal-guid-0001">' +
+    "<p>First paragraph</p>" +
+    "<p>Second paragraph</p>" +
+    '<ul><li aria-level="1">Parent</li><ul><li aria-level="2">Child</li></ul></ul>' +
+    "<table><tbody><tr><td><p>Cell A</p><p>Cell B</p></td></tr></tbody></table>" +
+    "</b>";
+  const docsMd = await planPaste(payload(docsHtml), "markdown");
+  check(
+    docsMd?.text.includes("First paragraph\n\nSecond paragraph") &&
+      docsMd.text.includes("- Parent\n  - Child") &&
+      !docsMd.text.includes("    - Child") &&
+      !docsMd.text.includes("**First paragraph**") &&
+      docsMd.text.includes("Cell A<br>Cell B"),
+    "Google Docs guid wrapper preserves paragraphs, single-level nesting, and table breaks",
+    docsMd?.text,
+  );
+
+  const spanBlocks = "<span><h1>Title</h1><p>One</p><p>Two</p></span>";
+  const spanMd = await planPaste(payload(spanBlocks), "markdown");
+  check(
+    spanMd?.text === "# Title\n\nOne\n\nTwo",
+    "inline <span> around block elements preserves heading and paragraph boundaries",
+    spanMd?.text,
+  );
+
+  const cardLink = '<a href="https://example.test/post"><h3>Card title</h3><p>Card summary</p></a>';
+  const cardMd = await planPaste(payload(cardLink), "markdown");
+  check(
+    cardMd?.text ===
+      "### [Card title](https://example.test/post)\n\n[Card summary](https://example.test/post)",
+    "block-level <a> card keeps heading and paragraph separation while linking each block",
+    cardMd?.text,
+  );
+
+  const orphanLi =
+    '<li><input type="checkbox" checked>Done task</li><ul><li>Sub note</li></ul><li>Next item</li>';
+  const orphanMd = await planPaste(payload(orphanLi), "markdown");
+  check(
+    orphanMd?.text === "- [x] Done task\n  - Sub note\n- Next item",
+    "orphan <li> elements with checkbox and sibling sublist form a proper list",
+    orphanMd?.text,
+  );
+
+  const dlDiv =
+    "<dl><div><dt>Alpha</dt><dd>First definition</dd></div>" +
+    "<div hidden><dt>Hidden</dt><dd>Secret</dd></div></dl>";
+  const dlMd = await planPaste(payload(dlDiv), "markdown");
+  check(
+    dlMd?.text === "**Alpha**\n\nFirst definition",
+    "HTML5 <dl><div> groups keep visible terms/definitions and drop hidden groups",
+    dlMd?.text,
+  );
+
+  const ariaFlat =
+    '<ul><li aria-level="1">Top</li><li aria-level="2">Child</li><li aria-level="3">Deep</li>' +
+    '<li aria-level="2">Child two</li><li aria-level="1">Second</li></ul>';
+  const ariaMd = await planPaste(payload(ariaFlat), "markdown");
+  check(
+    ariaMd?.text === "- Top\n  - Child\n    - Deep\n  - Child two\n- Second",
+    "flat aria-level list reconstructs nested hierarchy",
+    ariaMd?.text,
+  );
+
+  const quillHtml =
+    '<ol><li data-list="checked">Done</li>' +
+    '<li data-list="unchecked" class="ql-indent-1">Todo child</li>' +
+    '<li data-list="bullet">Plain bullet</li></ol>';
+  const quillMd = await planPaste(payload(quillHtml), "markdown");
+  check(
+    quillMd?.text === "- [x] Done\n  - [ ] Todo child\n- Plain bullet",
+    "Quill ql-indent and data-list markers reconstruct nested task/bullet lists",
+    quillMd?.text,
+  );
+
+  const slackHtml =
+    '<ul data-indent="0"><li data-stringify-indent="0">Slack top</li></ul>' +
+    '<ul data-indent="1"><li data-stringify-indent="1">Slack child A</li><li data-stringify-indent="1">Slack child B</li></ul>' +
+    '<ul data-indent="0"><li data-stringify-indent="0">Slack next</li></ul>';
+  const slackMd = await planPaste(payload(slackHtml), "markdown");
+  check(
+    slackMd?.text === "- Slack top\n  - Slack child A\n  - Slack child B\n- Slack next",
+    "Slack adjacent data-indent lists merge into one nested list",
+    slackMd?.text,
+  );
+
+  const wordHtml =
+    '<p class="MsoListParagraphCxSpFirst" style="mso-list:l0 level1 lfo1">' +
+    '<span style="mso-list:Ignore">·<span>&nbsp;&nbsp;</span></span>Word parent</p>' +
+    '<p class="MsoListParagraphCxSpMiddle" style="mso-list:l0 level2 lfo1">' +
+    '<span style="mso-list:Ignore">o<span>&nbsp;&nbsp;</span></span>Word child</p>' +
+    '<p class="MsoListParagraphCxSpLast" style="mso-list:l0 level1 lfo1">' +
+    '<span style="mso-list:Ignore">·<span>&nbsp;&nbsp;</span></span>Word second</p>' +
+    '<p class="MsoListParagraphCxSpFirst" style="mso-list:l1 level1 lfo2">' +
+    '<span style="mso-list:Ignore">3.<span>&nbsp;&nbsp;</span></span>Numbered start</p>';
+  const wordMd = await planPaste(payload(wordHtml), "markdown");
+  check(
+    wordMd?.text === "- Word parent\n  - Word child\n- Word second\n\n3. Numbered start",
+    "Word MsoListParagraph builds nested lists and strips mso-list:Ignore markers",
+    wordMd?.text,
+  );
+
+  const cssResets =
+    '<p><b style="font-weight: 400">Plain B</b>, ' +
+    '<i style="font-style: normal">Plain I</i>, ' +
+    '<s style="text-decoration: none">Plain S</s>, ' +
+    '<span style="--font-weight: 700">Custom prop</span>, ' +
+    '<span style="font-weight: 700 !important; font-weight: 400">Important</span></p>';
+  const cssResetMd = await planPaste(payload(cssResets), "markdown");
+  check(
+    cssResetMd?.text === "Plain B, Plain I, Plain S, Custom prop, **Important**",
+    "CSS resets override tag defaults, ignore --* custom properties, and honor !important",
+    cssResetMd?.text,
+  );
+
+  const cfHeading =
+    "<html><body><h2><!--StartFragment-->Partial Heading<!--EndFragment--></h2></body></html>";
+  const cfHeadingMd = await planPaste(payload(cfHeading), "markdown");
+  check(
+    cfHeadingMd?.text === "## Partial Heading",
+    "CF_HTML partial selection preserves enclosing heading context",
+    cfHeadingMd?.text,
+  );
+
+  const cfStyledSpan =
+    '<html><body><span style="font-weight: 700"><!--StartFragment-->Bold slice<!--EndFragment--></span></body></html>';
+  const cfStyledMd = await planPaste(payload(cfStyledSpan), "markdown");
+  check(
+    cfStyledMd?.text === "**Bold slice**",
+    "CF_HTML partial selection preserves semantically styled span ancestors",
+    cfStyledMd?.text,
+  );
+
+  const cfBlockCross =
+    "<html><body><div><!--StartFragment-->First block</div>Second block<!--EndFragment--></body></html>";
+  const cfBlockCrossMd = await planPaste(payload(cfBlockCross), "markdown");
+  check(
+    cfBlockCrossMd?.text === "First block\n\nSecond block",
+    "CF_HTML selection crossing a closing block tag keeps paragraph separation",
+    cfBlockCrossMd?.text,
+  );
+
+  const preWrapInline = '<div style="white-space: pre-wrap"><b>Line 1</b>\nLine 2</div>';
+  const preWrapMd = await planPaste(payload(preWrapInline), "markdown");
+  check(
+    preWrapMd?.text === "**Line 1**\\\nLine 2",
+    "white-space: pre-wrap with inline formatting preserves line breaks",
+    preWrapMd?.text,
+  );
+
+  const mathBlock =
+    '<math display="block"><semantics><mrow></mrow><annotation encoding="application/x-tex">E = mc^2</annotation></semantics></math>';
+  const mathBlockMd = await planPaste(payload(mathBlock), "markdown");
+  check(
+    mathBlockMd?.text === "$$\nE = mc^2\n$$",
+    '<math display="block"> produces a display math block',
+    mathBlockMd?.text,
+  );
+
+  const styledCellAndLi =
+    '<table><thead><tr><th style="font-weight: 700; font-style: italic">Col</th></tr></thead>' +
+    '<tbody><tr><td style="font-weight: 700">Total</td></tr></tbody></table>' +
+    '<ul><li style="font-weight: 700">Bold parent<ul><li>Normal child</li></ul></li></ul>';
+  const styledCellMd = await planPaste(payload(styledCellAndLi), "markdown");
+  check(
+    styledCellMd?.text.includes("| *Col* |") &&
+      styledCellMd.text.includes("| **Total** |") &&
+      styledCellMd.text.includes("- **Bold parent**\n  - Normal child"),
+    "table cell and list item inline styles apply without emboldening nested lists or <th>",
+    styledCellMd?.text,
+  );
+}
+
 console.log("\n=== contextual writing: emphasis, escaping, code and LaTeX compatibility ===");
 {
   const mdRenderedText = (source) => {

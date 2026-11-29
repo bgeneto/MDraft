@@ -352,6 +352,24 @@ function renderInline(
   ).text;
 }
 
+function renderListItemBlocks(blocks: readonly Block[]): string {
+  const pieces: { kind: Block["kind"]; text: string }[] = [];
+  for (const block of blocks) {
+    const text = renderBlock(block, {}, false).trim();
+    if (text) pieces.push({ kind: block.kind, text });
+  }
+  let out = "";
+  for (let index = 0; index < pieces.length; index += 1) {
+    if (index > 0) {
+      const prev = pieces[index - 1].kind;
+      const curr = pieces[index].kind;
+      out += curr === "list" && (prev === "paragraph" || prev === "list") ? "\n" : "\n\n";
+    }
+    out += pieces[index].text;
+  }
+  return out;
+}
+
 function renderList(block: PasteList): string {
   const numbers = block.ordered ? listNumbers(block) : [];
   if (
@@ -367,12 +385,11 @@ function renderList(block: PasteList): string {
   block.items.forEach((item, index) => {
     const marker = block.ordered ? `${numbers[index]}. ` : "- ";
     const task = item.task === "done" ? "[x] " : item.task === "todo" ? "[ ] " : "";
-    const rendered = renderBlocks(item.blocks).trim();
-    const body = rendered || "";
+    const body = renderListItemBlocks(item.blocks);
     const bodyLines = body.split("\n");
     const indent = " ".repeat(marker.length);
     lines.push(`${marker}${task}${bodyLines[0] ?? ""}`);
-    for (const line of bodyLines.slice(1)) lines.push(`${indent}${line}`);
+    for (const line of bodyLines.slice(1)) lines.push(line ? `${indent}${line}` : "");
   });
   return lines.join("\n");
 }
@@ -434,46 +451,58 @@ function indent(value: string, prefix: string): string {
     .join("\n");
 }
 
+function renderBlock(
+  block: Block,
+  options: RenderMarkdownOptions,
+  inlineFragment: boolean,
+): string {
+  switch (block.kind) {
+    case "paragraph":
+      return escapeLineStarts(
+        renderInline(block.children, {
+          leftBoundary: options.context?.before ?? null,
+          rightBoundary: options.context?.after ?? null,
+          allowExposedBoundary: inlineFragment,
+        }),
+      );
+    case "heading":
+      return `${"#".repeat(Math.min(6, Math.max(1, block.level)))} ${renderInline(block.children)}`;
+    case "list":
+      return renderList(block);
+    case "quote":
+      return indent(
+        block.blocks
+          .map((child) => renderBlock(child, {}, false))
+          .filter((value) => value.trim() !== "")
+          .join("\n\n"),
+        "> ",
+      );
+    case "code": {
+      const fence = codeFence(block.text);
+      const language = (block.language ?? "").replace(/[^\w+#.-]/g, "");
+      return `${fence}${language}\n${block.text}\n${fence}`;
+    }
+    case "table":
+      return renderTable(block);
+    case "rule":
+      return "---";
+    case "math":
+      if (block.syntax === "typst") {
+        const raw = block.raw ?? block.tex;
+        const fence = codeFence(raw);
+        return `${fence}typst\n${raw}\n${fence}`;
+      }
+      return `$$\n${block.tex}\n$$`;
+  }
+}
+
 export function renderBlocks(
   blocks: readonly Block[],
   options: RenderMarkdownOptions = {},
 ): string {
   const inlineFragment = !isBlockFragment(blocks);
   return blocks
-    .map((block) => {
-      switch (block.kind) {
-        case "paragraph":
-          return escapeLineStarts(
-            renderInline(block.children, {
-              leftBoundary: options.context?.before ?? null,
-              rightBoundary: options.context?.after ?? null,
-              allowExposedBoundary: inlineFragment,
-            }),
-          );
-        case "heading":
-          return `${"#".repeat(Math.min(6, Math.max(1, block.level)))} ${renderInline(block.children)}`;
-        case "list":
-          return renderList(block);
-        case "quote":
-          return indent(renderBlocks(block.blocks), "> ");
-        case "code": {
-          const fence = codeFence(block.text);
-          const language = (block.language ?? "").replace(/[^\w+#.-]/g, "");
-          return `${fence}${language}\n${block.text}\n${fence}`;
-        }
-        case "table":
-          return renderTable(block);
-        case "rule":
-          return "---";
-        case "math":
-          if (block.syntax === "typst") {
-            const raw = block.raw ?? block.tex;
-            const fence = codeFence(raw);
-            return `${fence}typst\n${raw}\n${fence}`;
-          }
-          return `$$\n${block.tex}\n$$`;
-      }
-    })
+    .map((block) => renderBlock(block, options, inlineFragment))
     .filter((value) => value.trim() !== "")
     .join("\n\n");
 }

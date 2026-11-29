@@ -489,5 +489,175 @@ console.log("\n=== editor insertion boundaries (real EditorState) ===");
   );
 }
 
+console.log("\n=== generated HTML list & container fidelity matrix ===");
+{
+  const expectedTree = [
+    {
+      text: "Alpha: Lead",
+      children: [
+        { text: "Alpha 1: Sub", children: [] },
+        { text: "Alpha 2: Sub", children: [{ text: "Alpha 2a: Leaf", children: [] }] },
+      ],
+    },
+    {
+      text: "Beta: Lead",
+      children: [{ text: "Beta 1: Sub", children: [] }],
+    },
+  ];
+
+  const renderItemHtml = (text) => {
+    const [head, rest] = text.split(": ");
+    return `<b>${head}: </b>${rest}`;
+  };
+
+  const buildStandardList = (nodes) =>
+    "<ul>" +
+    nodes
+      .map(
+        (node) =>
+          `<li>${renderItemHtml(node.text)}${node.children.length ? buildStandardList(node.children) : ""}</li>`,
+      )
+      .join("") +
+    "</ul>";
+
+  const buildSiblingList = (nodes) =>
+    "<ul>" +
+    nodes
+      .map(
+        (node) =>
+          `<li>${renderItemHtml(node.text)}</li>${node.children.length ? buildSiblingList(node.children) : ""}`,
+      )
+      .join("") +
+    "</ul>";
+
+  const flattenTree = (nodes, depth = 0, out = []) => {
+    for (const node of nodes) {
+      out.push({ text: node.text, depth });
+      flattenTree(node.children, depth + 1, out);
+    }
+    return out;
+  };
+  const flatNodes = flattenTree(expectedTree);
+
+  const listVariants = [
+    ["nested-li", buildStandardList(expectedTree)],
+    ["gmail-sibling-ul", buildSiblingList(expectedTree)],
+    [
+      "aria-level",
+      "<ul>" +
+        flatNodes
+          .map((item) => `<li aria-level="${item.depth + 1}">${renderItemHtml(item.text)}</li>`)
+          .join("") +
+        "</ul>",
+    ],
+    [
+      "quill-indent",
+      "<ul>" +
+        flatNodes
+          .map(
+            (item) =>
+              `<li${item.depth ? ` class="ql-indent-${item.depth}"` : ""}>${renderItemHtml(item.text)}</li>`,
+          )
+          .join("") +
+        "</ul>",
+    ],
+    [
+      "slack-data-indent",
+      flatNodes
+        .map(
+          (item) =>
+            `<ul data-indent="${item.depth}"><li data-stringify-indent="${item.depth}">${renderItemHtml(item.text)}</li></ul>`,
+        )
+        .join(""),
+    ],
+    [
+      "word-mso-list",
+      flatNodes
+        .map(
+          (item) =>
+            `<p class="MsoListParagraph" style="mso-list:l0 level${item.depth + 1} lfo1">` +
+            `<span style="mso-list:Ignore">·<span>&nbsp;&nbsp;</span></span>${renderItemHtml(item.text)}</p>`,
+        )
+        .join(""),
+    ],
+  ];
+
+  const wrappers = [
+    ["plain", (inner) => inner],
+    [
+      "docs-guid",
+      (inner) => `<b style="font-weight:normal;" id="docs-internal-guid-matrix">${inner}</b>`,
+    ],
+    ["span", (inner) => `<span>${inner}</span>`],
+    ["div-normal", (inner) => `<div style="font-weight: 400">${inner}</div>`],
+  ];
+
+  const ownItemText = (li) => {
+    const out = [];
+    const walk = (node) => {
+      if (node.nodeName === "#text") {
+        out.push(node.value);
+        return;
+      }
+      if (node.nodeName === "ul" || node.nodeName === "ol") return;
+      for (const child of node.childNodes ?? []) walk(child);
+    };
+    walk(li);
+    return out.join("").replace(/\s+/g, " ").trim();
+  };
+
+  const extractListTree = (listNode) =>
+    (listNode.childNodes ?? [])
+      .filter((child) => child.nodeName === "li")
+      .map((li) => {
+        const childLists = descendants(li, "ul").filter((ul) => {
+          let cursor = ul.parentNode;
+          while (cursor && cursor !== li) {
+            if (cursor.nodeName === "ul" || cursor.nodeName === "ol") return false;
+            cursor = cursor.parentNode;
+          }
+          return true;
+        });
+        return {
+          text: ownItemText(li),
+          children: childLists.flatMap(extractListTree),
+        };
+      });
+
+  const expectedJson = JSON.stringify(expectedTree);
+  for (const [language, renderDom] of [
+    ["markdown", renderedMarkdownDom],
+    ["asciidoc", renderedAsciidocDom],
+  ]) {
+    let failures = 0;
+    let firstFailure = null;
+    let count = 0;
+    for (const [variantName, listHtml] of listVariants) {
+      for (const [wrapperName, wrapHtml] of wrappers) {
+        count += 1;
+        const html = wrapHtml(`<div style="font-weight: 400">Intro line.</div>${listHtml}`);
+        const planned = await planPaste({ html, text: null, markdown: null }, language);
+        const dom = await renderDom(planned?.text ?? "");
+        const topUl = descendants(dom, "ul")[0];
+        const actualTree = topUl ? extractListTree(topUl) : [];
+        const introPresent = textData(dom).includes("Intro line.");
+        if (!introPresent || JSON.stringify(actualTree) !== expectedJson) {
+          failures += 1;
+          firstFailure ??= JSON.stringify({
+            case: `${language}/${variantName}/${wrapperName}`,
+            output: planned?.text,
+            actualTree,
+          });
+        }
+      }
+    }
+    check(
+      failures === 0,
+      `${language}: all ${count} generated HTML list/container combinations match exact tree and text`,
+      firstFailure,
+    );
+  }
+}
+
 console.log(`\n${passed}/${total} checks passed`);
 process.exit(passed === total ? 0 : 1);
