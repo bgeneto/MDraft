@@ -2037,7 +2037,7 @@ function buildSections(
         {
           kind: "checkbox",
           label: "Suggest completions while typing",
-          help: "Opens a list of the commands, environments and project references that fit the position. In LaTeX it appears after a backslash or inside a brace argument; in Markdown after the character that starts a construct; in HTML after a tag. It never opens in ordinary prose and never makes a network request. Tab accepts the highlighted row, and Tab still indents when no list is open.",
+          help: "Opens suggestions in supported formats such as LaTeX and HTML. Markdown documents have no completion menu. Suggestions never make a network request. Tab accepts the highlighted row, and Tab still indents when no list is open.",
           get: () => s().completion,
           set: (value) => host.update({ completion: value }),
         },

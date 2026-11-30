@@ -687,8 +687,7 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
   const spellCompartment = new Compartment();
   const pairCompartment = new Compartment();
   const tagCompartment = new Compartment();
-  /// Completion is switched at runtime, so it cannot be a static extension: the
-  /// preference turns it off and a language with no catalog must offer nothing.
+  /// Completion follows both the preference and the document language.
   const completionCompartment = new Compartment();
   /// Emmet follows the document type *and* the preference, and its engine arrives
   /// asynchronously, so like completion it cannot be a static extension.
@@ -703,6 +702,9 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
   let completionEnabled = options.completion !== false;
   let cursorBlink = options.cursorBlink !== false;
   let currentLanguage: DocumentLanguage = "markdown";
+  const completion = completionSupport();
+  const activeCompletion = (): Extension =>
+    completionEnabled && currentLanguage !== "markdown" ? completion : [];
   /// Which language the buffer is parsed as. A markdown editor that also edits
   /// Typst needs this to be switchable at runtime; a static extension could not be.
   const languageCompartment = new Compartment();
@@ -1052,7 +1054,7 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
     languageCompartment.of(markdownSupport),
     pairCompartment.of(autoPairs ? pairSupport() : []),
     tagCompartment.of(tagSupport("markdown")),
-    completionCompartment.of(options.completion === false ? [] : completionSupport()),
+    completionCompartment.of(activeCompletion()),
     // After completion, so an open popup accepts Tab before Emmet reads it.
     emmetCompartment.of([]),
     linkSupport(options),
@@ -1306,7 +1308,12 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
       };
       // The tag closer follows the document type, not the grammar's promise:
       // switching to Typst must drop a handler that would insert `</a>`.
-      view.dispatch({ effects: tagCompartment.reconfigure(tagSupport(kind)) });
+      view.dispatch({
+        effects: [
+          tagCompartment.reconfigure(tagSupport(kind)),
+          completionCompartment.reconfigure(activeCompletion()),
+        ],
+      });
       syncEmmet(kind);
       if (kind === "javascript" || kind === "css" || kind === "json") {
         const name = kind === "javascript" ? "JavaScript" : kind === "css" ? "CSS" : "JSON";
@@ -1357,7 +1364,7 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
       if (enabled === completionEnabled) return;
       completionEnabled = enabled;
       view.dispatch({
-        effects: completionCompartment.reconfigure(enabled ? completionSupport() : []),
+        effects: completionCompartment.reconfigure(activeCompletion()),
       });
     },
 

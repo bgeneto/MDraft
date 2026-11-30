@@ -114,17 +114,31 @@ console.log("\n=== the layer is wired into the editor ===");
     "completion has its own compartment",
   );
   check(
-    /completionCompartment\.of\(options\.completion === false \? \[\] : completionSupport\(\)\)/.test(
-      editor,
-    ),
-    "the preference decides what start-up installs",
+    /completionEnabled && currentLanguage !== "markdown" \? completion : \[\]/.test(editor),
+    "Markdown and the off preference both disable the menu and its keymap",
   );
-  check(/setCompletion\(enabled\)/.test(editor), "the editor can switch it at runtime");
-  // Off must remove the keymap with the extension, not leave a Tab binding that
-  // can never fire.
   check(
-    /completionCompartment\.reconfigure\(enabled \? completionSupport\(\) : \[\]\)/.test(editor),
-    "switching off removes the keymap too",
+    /let currentLanguage: DocumentLanguage = "markdown"/.test(editor) &&
+      /completionCompartment\.of\(activeCompletion\(\)\)/.test(editor),
+    "the editor starts in Markdown with completion disabled",
+  );
+  check(
+    /setLanguage\(kind\) \{\s*currentLanguage = kind;[\s\S]*?completionCompartment\.reconfigure\(activeCompletion\(\)\)/.test(
+      editor.slice(
+        editor.indexOf("    setLanguage(kind) {"),
+        editor.indexOf("    setCompletion(enabled) {"),
+      ),
+    ),
+    "changing language reapplies the completion gate",
+  );
+  check(
+    /setCompletion\(enabled\) \{[\s\S]*?completionEnabled = enabled;[\s\S]*?completionCompartment\.reconfigure\(activeCompletion\(\)\)/.test(
+      editor.slice(
+        editor.indexOf("    setCompletion(enabled) {"),
+        editor.indexOf("    setEmmet(enabled) {"),
+      ),
+    ),
+    "changing the preference reapplies the completion gate",
   );
 }
 
