@@ -13,6 +13,7 @@ here is embedded in the executable and served by
 | `config.js` | TeXpresso's `config.js`, rewritten: the `tt2026` bundle only, data from `/texpresso-data/`, and every optional service (`feedback`, `crashes`, `mailbox`, `dropbox`, `github`, `movedFrom`, ICE servers) switched off. |
 | `worker.js` | TeXpresso's worker entry, reduced to the two imports it needs. |
 | `mdraft-pre.js`, `mdraft-boot.js`, `mdraft-bridge.js`, `mdraft-embedded.css` | MDraft's: dialog suppression and the service-worker shadow, engine selection before start, the `postMessage` bridge, and the styles that hide the application's own editor and toolbar. |
+| `mdraft-files.js` | MDraft's: the folder listings, the project route and the library index, read by the worker for the engine and by the bridge for the page renderer, so both resolve a name the same way. |
 
 Not here, on purpose: `sw.js`, the web manifest, icons and the manual.
 
@@ -47,8 +48,8 @@ app shows but does not expose as API. A new release must be checked for both
 - The TeXpresso web application, build `log-based-completion-2-ga271257` (Frédéric
   Bour), is licensed under the **GNU AGPL v3**, as its author confirmed on
   2026-11-18. The earlier `release-0-133-g454f1bc` was MIT; those terms do not
-  carry over. MDraft modifies only `ocaml-worker.js`, through
-  `scripts/texpresso-patch-worker.mjs`.
+  carry over. MDraft modifies `ocaml-worker.js` and `ocaml.js`, through
+  `scripts/texpresso-patch.mjs`.
 - `let-def/texpresso`, the native tool, is MIT licensed.
 - The engines are modified XeTeX and LuaTeX. Upstream LuaTeX and `xdvipdfmx`
   are GPL (version 2 or later) and upstream XeTeX carries an MIT-style licence;

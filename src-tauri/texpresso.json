@@ -1,7 +1,7 @@
 {
   "note": "Where the production LaTeX preview downloads from, and the SHA-256 of everything it may download. \"origin\" is the public bucket; MDRAFT_TEXPRESSO_ORIGIN (under the same https-or-loopback rule) points a launch at a local mirror instead. Read only by src-tauri/src/latex_texpresso.rs; checked against an origin by scripts/texpresso-origin-check.mjs. Docs: docs/architecture.md.",
   "origin": "https://mdraft.webonly.app/",
-  "appRelease": "log-based-completion-2-ga271257",
+  "appRelease": "log-based-completion-2-ga271257-mdraft1",
   "snapshot": "tt2026-2026-11",
   "bundle": {
     "list": {
@@ -41,8 +41,8 @@
   "assets": [
     {
       "path": "ocaml.js",
-      "bytes": 926463,
-      "sha256": "61f337bcda955053effa6bccd5c07ed954067af378da235fb7f3d360f10d41f5"
+      "bytes": 926798,
+      "sha256": "e1ebcee69b8dfbebd75da2d151f285cc1931081915d67bab8d9d80f4a52dedbf"
     },
     {
       "path": "ocaml-worker.js",
@@ -1102,9 +1102,9 @@
   ],
   "archives": [
     {
-      "path": "install/engine-91a00c3001a506b0.zip",
-      "bytes": 6675939,
-      "sha256": "91a00c3001a506b04433aece9d9458a440190538e06d44a5d8caa0826f5f99b9",
+      "path": "install/engine-e12adae47d4e7d17.zip",
+      "bytes": 6676106,
+      "sha256": "e12adae47d4e7d1768268f5ef29c2ee9b10b90d422746e48dcef8b19d17c6a80",
       "base": "engine"
     },
     {

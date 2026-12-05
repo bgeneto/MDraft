@@ -668,13 +668,14 @@ the frame capabilities; there is no reader-facing backend control.
 and served by `src-tauri/src/latex_texpresso.rs`. Every file is verified on download and on every
 serve. The frame resolves every file the engine opens by name — the project's
 files, then the local library, then the TeX Live bundle — through the patched
-`ocaml-worker.js` described below. The Linux JSPI row (Debian 13, WebKitGTK
+`ocaml-worker.js` described below, and the page renderer in `ocaml.js` finds
+images and fonts through the same resolver (`texpresso-shell/mdraft-files.js`). The Linux JSPI row (Debian 13, WebKitGTK
 2.54) is the tested TeXpresso path.
 
 The pinned release asks its own hook,
 `texpresso_project_file`, for a project file the snapshot did not send, and the
 shell's `worker.js` answers it from the folder listings and the project route.
-`scripts/texpresso-patch-worker.mjs` turns the release's `ocaml-worker.js` into
+`scripts/texpresso-patch.mjs` turns the release's `ocaml-worker.js` into
 the pinned one with six anchored edits:
 
 - a name the folder listings do not rule out is offered to that hook again
@@ -691,6 +692,16 @@ the pinned one with six anchored edits:
   well: on the 0.2 build's 452-page run, 11.1 GB at peak instead of 7.4 GB. Out
   of memory at the heap cap still retries once.
 
+The same script makes one edit to `ocaml.js`. The page renderer reads the
+images and fonts it draws itself, from the project table and then the bundle,
+and keeps a miss for the whole session: a library image, or a project image
+fetched on demand, was sized by the engine and carried by the export but drawn
+as an empty box. The edit asks the bridge after the project table and before the
+bundle; the bridge answers in the engine's order — bytes the worker already
+fetched, the project folders through the same route, then the library index —
+from the same `mdraft-files.js` module the worker uses, fed the same two index
+files.
+
 Since MDraft 0.9.8, the pinned build also fixes the old long-document stop on drawings and plots:
 upstream reports it, and a 592-page `infdesc` project reached its final page
 (576 pages in the preview's counter) in about 90 s under XeLaTeX in the public
@@ -699,7 +710,10 @@ unchanged; the engine retains less memory and answers completion queries from
 logs. MDraft's release validation repeats the run through its own frame.
 
 A new release means re-anchoring the edits, re-pinning, and uploading under its
-own `engine/<appRelease>/` keys. The bundle list `tt2026/v4.lst` names the same
+own `engine/<appRelease>/` keys. A change to MDraft's patched files under the same upstream
+release gets a key with a suffix (`log-based-completion-2-ga271257-mdraft1`):
+one key holds one set of bytes, so an installed version keeps reading the files
+it pins. The bundle list `tt2026/v4.lst` names the same
 163,011 files as `v3`, in another order, so its digest table has a key of its
 own, `digests-v4.bin`. Both readers of the list skip the `=` prefetch lines that
 v4 appends after the names. The release's prefetch packs (`files/packs/…`) are
