@@ -54,6 +54,7 @@ async function waitFor(test, timeout, label) {
 }
 
 const frameErrors = [];
+const frameLines = [];
 let frame = null;
 const frameEval = (expression) => frame.evaluate(expression);
 
@@ -110,9 +111,14 @@ try {
   if (!target) throw new Error("the on-demand frame did not boot");
   frame = await openPage(port, { type: "iframe", match: /mdraft-tex\.localhost/ });
   frame.onException((text) => frameErrors.push(text.split("\n")[0]));
-  frame.onConsole((level, text) => {
-    if (level === "error") frameErrors.push(text);
+  // The renderer reports a file it cannot draw with `console.warn`, so the
+  // missing-file check reads every level. `Console.enable` replays what the
+  // frame logged before this target attached.
+  frame.onConsole((level, text) => frameLines.push(text));
+  frame.onEvent((method, params) => {
+    if (method === "Console.messageAdded") frameLines.push(params.message.text);
   });
+  await frame.send("Console.enable").catch(() => {});
   const painted = await waitFor(
     () => evaluate(`Boolean(document.querySelector("#preview")?.dataset.texpressoPainted)`),
     360_000,
@@ -141,7 +147,9 @@ try {
     "the fixture has no TeX errors",
     JSON.stringify(problems.slice(0, 3)),
   );
-  const missing = frameErrors.filter((text) => /missing (image|native font|font file)/.test(text));
+  const missing = [...frameErrors, ...frameLines].filter((text) =>
+    /renderer: missing (image|native font|font file)/.test(text),
+  );
   check(missing.length === 0, "the renderer has the fetched image", missing.join(" | "));
   // PDF export is already covered by latex-texpresso; this layer proves the
   // macro-named image reached the frame and its renderer.

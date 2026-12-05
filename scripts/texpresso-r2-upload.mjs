@@ -319,7 +319,7 @@ async function plan() {
           throw new Error(
             `${relative} does not match its pin in src-tauri/texpresso.json ` +
               `(${bytes.length} bytes, ${hash}; pinned ${pin.bytes} bytes, ${pin.sha256}). ` +
-              "For ocaml-worker.js, produce it with scripts/texpresso-patch-worker.mjs.",
+              "For ocaml.js and ocaml-worker.js, produce them with scripts/texpresso-patch.mjs.",
           );
       } else console.log(`  note: ${relative} has no pin; the application never verifies it`);
       items.push({ key: prefix + relative, file, sha256: pin?.sha256 });

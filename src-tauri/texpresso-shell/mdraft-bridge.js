@@ -8,6 +8,8 @@
 // Only members of `window.texpresso` are used, never a minified name. The one
 // exception the page itself offers is the DOM the app renders into: `#pages`,
 // its `.page` children and the `.cursor-mark` boxes the source map paints.
+import { createFiles, LIBRARY_INDEX, PROJECT_INDEX } from "./mdraft-files.js";
+
 (() => {
   const PROTOCOL = 1;
   // The host passes its origin; it is checked against the browser's own record
@@ -122,6 +124,25 @@
   } catch {
     /* without the channel the renderer keeps the eager files only */
   }
+  // The renderer's side of the frame's file resolution. The pinned ocaml.js
+  // is patched (scripts/texpresso-patch-worker.mjs) so its renderer, after its
+  // own project table and before the TeX Live bundle, asks
+  // `__mdraftRendererFile(name)` for an image or font file: the bytes, the
+  // stored project path of a library file, or null. The answer comes from the
+  // sources the engine used, in the engine's order: a file the worker already
+  // fetched for it, the project's folders through the same resolver
+  // (mdraft-files.js) and route, then the local libraries' index. The renderer
+  // keeps a miss for the whole session, so it must be answered at its first
+  // request; nothing is added to the project table the engine reads.
+  const rendererFiles = createFiles();
+  globalThis.__mdraftRendererFile = async (name) => {
+    if (typeof name !== "string") return null;
+    const fetched = projectPending.get(name);
+    if (fetched) return fetched;
+    const found = await rendererFiles.projectFile([name]);
+    if (found) return found.data;
+    return rendererFiles.texmfLookup(name);
+  };
   const api = () => globalThis.texpresso;
   const flushProjectFiles = () => {
     if (!projectPending.size) return false;
@@ -585,9 +606,14 @@
     // creates for a new project.
     const keep = new Set(message.files.map((file) => file.path));
     const gone = message.replace ? [...known].filter((path) => !keep.has(path)) : message.remove;
-    for (const path of gone) if (known.has(path)) t.project.remove(path);
+    for (const path of gone) {
+      if (known.has(path)) t.project.remove(path);
+      rendererFiles.observe(path, null);
+    }
     for (const file of message.files) {
-      t.project.put(file.path, file.bytes ? new Uint8Array(file.bytes) : file.text);
+      const value = file.bytes ? new Uint8Array(file.bytes) : file.text;
+      t.project.put(file.path, value);
+      rendererFiles.observe(file.path, value);
     }
     if (message.main) t.project.setMain(message.main);
     t.project.flush?.();
@@ -1404,6 +1430,8 @@
         const t = api();
         for (const path of t.project.paths()) t.project.remove(path);
         t.project.flush?.();
+        rendererFiles.observe(LIBRARY_INDEX, null);
+        rendererFiles.observe(PROJECT_INDEX, null);
       } catch {
         /* nothing left to remove */
       }

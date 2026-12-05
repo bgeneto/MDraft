@@ -495,6 +495,24 @@ const SUITES = [
     fixtures: ["samples/latex-on-demand/main.tex", "samples/latex-on-demand/figures/dot.png"],
   },
   {
+    // An image only a library class names, under XeLaTeX and LuaLaTeX, and a
+    // project image of the same name: the preview's renderer must draw what the
+    // engine sized and the export carries (colour on the canvas, no missing-image
+    // warning, the export's image size). The library is generated in a temporary
+    // folder and unregistered at the end.
+    id: "latex-texmf-image",
+    title: "Library and project images in the TeXpresso preview",
+    kind: "cdp",
+    script: "latex-texmf-image-test.mjs",
+    doc: "samples/latex-texmf-image/main.tex",
+    safeWithInstalledApp: true,
+    optIn: true,
+    origin: true,
+    reuseProfile: true,
+    writesDoc: false,
+    fixtures: ["samples/latex-texmf-image/main.tex"],
+  },
+  {
     // What the preview cannot do reaches the reader: a font its renderer
     // cannot draw becomes a Logs warning, and a build the engine abandons
     // (out of memory) reads PDF with errors with a partial PDF, never PDF ready.

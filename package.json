@@ -136,7 +136,8 @@
     "security:history": "node scripts/security-scan.mjs --history",
     "security:self-test": "node scripts/security-scan.mjs --self-test",
     "security:hooks": "node scripts/install-security-hooks.mjs",
-    "latex:ondemand": "node scripts/latex-on-demand-test.mjs"
+    "latex:ondemand": "node scripts/latex-on-demand-test.mjs",
+    "latex:texmf:image": "node scripts/latex-texmf-image-test.mjs"
   },
   "dependencies": {
     "@asciidoctor/core": "4.2.1",

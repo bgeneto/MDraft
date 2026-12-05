@@ -120,6 +120,11 @@ const SHELL: &[(&str, &[u8], &str)] = &[
         "text/javascript",
     ),
     (
+        "mdraft-files.js",
+        include_bytes!("../texpresso-shell/mdraft-files.js"),
+        "text/javascript",
+    ),
+    (
         "theme.js",
         include_bytes!("../texpresso-shell/theme.js"),
         "text/javascript",
