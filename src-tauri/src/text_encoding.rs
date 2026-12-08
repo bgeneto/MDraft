@@ -70,20 +70,39 @@ fn invalid_utf16(encoding: &'static Encoding) -> String {
     )
 }
 
+/// A control character that marks the bytes as binary, or as read in the wrong
+/// encoding (a C1 control is what an undefined Windows-1252 byte decodes to).
+///
+/// DEL (U+007F) is not one of them. Plain-text exports of verse-numbered books
+/// use it as an inline marker: one Windows-1252 file had 35,756 of them, one
+/// before each verse number, and was otherwise ordinary prose. DEL round-trips
+/// through every encoding accepted here and the editor draws it as a visible
+/// placeholder, so refusing the file protected nothing.
+fn is_forbidden_control(character: char) -> bool {
+    matches!(
+        character,
+        '\u{0}'..='\u{8}' | '\u{b}' | '\u{e}'..='\u{1f}' | '\u{80}'..='\u{9f}'
+    )
+}
+
 fn forbidden_control(text: &str) -> bool {
-    text.chars().any(|character| {
-        matches!(
-            character,
-            '\u{0}'..='\u{8}' | '\u{b}' | '\u{e}'..='\u{1f}' | '\u{7f}' | '\u{80}'..='\u{9f}'
-        )
-    })
+    text.chars().any(is_forbidden_control)
 }
 
 fn validate_text(text: &str) -> Result<(), String> {
-    if forbidden_control(text) {
-        return Err(binary_error());
-    }
-    Ok(())
+    let Some((index, character)) = text
+        .char_indices()
+        .find(|&(_, character)| is_forbidden_control(character))
+    else {
+        return Ok(());
+    };
+    let line = text[..index].matches('\n').count() + 1;
+    Err(format!(
+        "This is a binary/non-text file, or it uses a text encoding that cannot be reproduced \
+         safely: it contains the control character U+{:04X} on line {line}. It cannot be \
+         edited as a document.",
+        u32::from(character)
+    ))
 }
 
 fn binary_signature(bytes: &[u8]) -> bool {
@@ -673,6 +692,31 @@ mod tests {
         ] {
             assert!(decode(bytes).is_err(), "{bytes:?}");
         }
+    }
+
+    #[test]
+    fn control_refusal_names_the_character_and_line() {
+        let error = decode(b"first\nsecond\nbad\x1bcontrol").unwrap_err();
+        assert!(error.contains("U+001B on line 3"), "{error}");
+        assert!(error.contains("binary/non-text"), "{error}");
+    }
+
+    #[test]
+    fn del_markers_open_and_round_trip_in_utf8_and_windows_1252() {
+        let text = "PRINCÍPIO\r\n\u{7f}1 No princípio\r\n\u{7f}2 A terra\r\n";
+        assert_eq!(decoded(text.as_bytes()).text, text);
+
+        // The same shape in Windows-1252, as the file that was refused.
+        let bytes: &[u8] =
+            b"PRINC\xcdPIO\r\n\x7f1 No princ\xedpio, cria\xe7\xe3o\r\n\x7f2 A terra\r\n";
+        let document = decode(bytes).unwrap();
+        assert_eq!(document.encoding, encoding_rs::WINDOWS_1252);
+        assert!(document.text.contains("\u{7f}1 No princípio"));
+        let editor_text = document.text.replace("\r\n", "\n");
+        assert_eq!(
+            encode_body(&editor_text, document.encoding, false, "\r\n").unwrap(),
+            bytes
+        );
     }
 
     #[test]
