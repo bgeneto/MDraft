@@ -63,7 +63,8 @@ const SKIPPED_EXTENSIONS: &[&str] = &[
 /// What MDraft edits as text.
 const DOCUMENT_EXTENSIONS: &[&str] = &[
     "md", "markdown", "mdown", "mkd", "txt", "tex", "ltx", "sty", "cls", "bib", "bst", "typ",
-    "adoc", "asciidoc", "asc", "html", "htm", "css", "js", "json", "yaml", "yml", "toml",
+    "adoc", "asciidoc", "asc", "html", "htm", "css", "js", "mjs", "cjs", "json", "jsonc", "yaml",
+    "yml", "toml",
 ];
 
 /// What documents include: images, PDFs and data a figure reads.
@@ -562,6 +563,19 @@ mod tests {
 
     fn names(listing: &WorkspaceListing) -> Vec<&str> {
         listing.entries.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    #[test]
+    fn every_extension_the_editor_opens_is_a_document() {
+        for name in [
+            "app.mjs",
+            "app.cjs",
+            "tsconfig.jsonc",
+            "data.json",
+            "notes.txt",
+        ] {
+            assert_eq!(classify(name, false), "document", "{name}");
+        }
     }
 
     #[test]

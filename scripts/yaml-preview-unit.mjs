@@ -212,6 +212,45 @@ console.log("\n=== Format Document ===");
   check((await formatDocument(formatted, "yaml")) === formatted, "formatting is idempotent");
 }
 
+console.log("\n=== word-sync ranges ===");
+{
+  // Word sync finds a row's words in these source ranges, so each must cover
+  // exactly the text the tree shows for a plain scalar.
+  const source = [
+    "name: MDraft", //                       1
+    "'quoted key': \"quoted value\"", //    2
+    "base: &base", //                        3
+    "  level: 3", //                         4
+    "copy: *base", //                        5
+    "list:", //                              6
+    "  - first item", //                     7
+    "text: |", //                            8
+    "  block line one", //                   9
+    "  block line two", //                  10
+    "",
+  ].join("\n");
+  const root = buildYamlView(source).documents[0].root;
+  const slice = (range) => (range ? source.slice(range[0], range[1]) : null);
+  check(slice(find(root, "name").keyRange) === "name", "a plain key covers its text");
+  check(slice(find(root, "name").valueRange) === "MDraft", "a plain value covers its text");
+  check(
+    slice(find(root, "quoted key").keyRange) === "'quoted key'" &&
+      slice(find(root, "quoted key").valueRange) === '"quoted value"',
+    "a quoted key and value cover their quotes too",
+  );
+  check(slice(find(root, "copy").valueRange) === "*base", "an alias covers its token");
+  check(slice(find(root, "[0]").valueRange) === "first item", "a list item covers its text");
+  check(find(root, "[0]").keyRange === undefined, "a list index is not source text");
+  check(
+    slice(find(root, "text").valueRange)?.includes("block line one\n  block line two"),
+    "a block scalar covers its lines",
+  );
+  check(
+    find(root, "base").valueRange === undefined && find(root, "list").valueRange === undefined,
+    "a map or a list has no value range: its children carry theirs",
+  );
+}
+
 const failed = checks.filter((entry) => !entry.ok);
 console.log(`\n${checks.length - failed.length}/${checks.length} passed`);
 if (failed.length > 0) process.exit(1);

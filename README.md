@@ -186,10 +186,14 @@ file means: each value with its YAML 1.2 type, anchors and aliases, errors with
 their line, and a hint wherever a YAML 1.1 reader would type a value
 differently (`no` as `false`, `0755` as octal).
 
-JSON files get the same tree: each value with its type, errors with their line
-and the part of the file before them, and a note wherever `JSON.parse` would
-differ — duplicate keys, integers beyond 2^53, JSONC comments and trailing
-commas (which MDraft reads, and strict JSON tools reject).
+JSON files (`.json`, `.jsonc`) get the same tree: each value with its type,
+errors with their line and the part of the file before them, and a note
+wherever `JSON.parse` would differ — duplicate keys, integers beyond 2^53,
+JSONC comments and trailing commas (which MDraft reads, and strict JSON tools
+reject).
+
+In Split view the text and both trees follow the source as it scrolls, and a
+word selected on one side is highlighted on the other, as in Markdown.
 
 JavaScript (`.js`, `.mjs`, `.cjs`) and CSS files can also be opened and edited
 with syntax highlighting. These source files do not have a live preview; open

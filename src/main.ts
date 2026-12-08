@@ -7281,8 +7281,22 @@ async function renderDataPreview(
     math: false,
     mermaid: false,
   });
-  if (key === committedKey && covers(previewOwner, probeOf(doc))) {
+  const wantsMap = settings.viewMode === "split";
+  // Each key and value is a `[data-b]` block with its exact source range, the
+  // contract plain text uses: word sync paints across the panes, and scroll
+  // sync follows the words, not only the row starts (a narrow source pane wraps
+  // a long value below its key; the tree keeps it beside the key).
+  if (key === committedKey && proseMap?.key === key && covers(previewOwner, probeOf(doc))) {
+    // The tree on screen was drawn from this exact text: an undone edit, or the
+    // tree parked across a tab switch. The tab shown meanwhile left its own
+    // source in the scroll pairing, so bind this one again.
+    bindPreviewWords(source, undefined, proseMap.blocks, wantsMap);
+    previewLinesMapped = proseMap.linesMapped;
+    rebuildAnchors();
+    if (pendingPreviewScroll !== null) applyPendingPreviewScroll();
+    syncPreviewFromSource();
     commitPreview(documentOwner(doc), key);
+    previewSyncReady = wantsMap;
     return;
   }
   armPending();
@@ -7291,21 +7305,16 @@ async function renderDataPreview(
       ? (await import("./yaml-view.ts")).renderYamlInto
       : (await import("./json-view.ts")).renderJsonInto;
   if (token !== renderToken) return;
-  wordMap = null;
-  clearPreviewWords();
-  // Scroll sync only pairs panes whose DOM was drawn from the editor's text;
-  // a tree has no word index, so the block anchors alone lead.
-  domScrollIndex = new ScrollIndex([]);
-  domScrollSource = source;
-  syncedSource = null;
   const result = render(preview, source);
   previewLinesMapped = result.linesMapped;
+  bindPreviewWords(source, undefined, result.blocks, wantsMap);
   rebuildAnchors();
   if (pendingPreviewScroll === null) revealCursorInPreview();
   else applyPendingPreviewScroll();
   syncPreviewFromSource();
   commitPreview(documentOwner(doc), key);
-  previewSyncReady = false;
+  proseMap = { key, fragments: undefined, blocks: result.blocks, linesMapped: result.linesMapped };
+  previewSyncReady = wantsMap;
 }
 
 /**
@@ -11287,7 +11296,12 @@ function bindPreviewWords(
 function wordSyncAvailable(): boolean {
   return (
     settings.viewMode === "split" &&
-    (doc.language === "markdown" || doc.language === "asciidoc" || doc.language === "typst") &&
+    (doc.language === "markdown" ||
+      doc.language === "asciidoc" ||
+      doc.language === "typst" ||
+      doc.language === "plaintext" ||
+      doc.language === "yaml" ||
+      doc.language === "json") &&
     wordMap !== null &&
     wordMap.source === editor.getDoc()
   );
@@ -11587,6 +11601,15 @@ function syncPreviewFromSource(): void {
   if (domRanges.length === 0) {
     clearPreviewWords();
     return;
+  }
+  // A word inside a collapsed YAML/JSON node has no box to paint: open the
+  // nodes around it, as selecting it would require of the reader.
+  for (const domRange of domRanges) {
+    let closed = domRange.startContainer.parentElement?.closest("details:not([open])");
+    while (closed instanceof HTMLDetailsElement && preview.contains(closed)) {
+      closed.open = true;
+      closed = closed.parentElement?.closest("details:not([open])");
+    }
   }
   paintPreviewWords(domRanges, key);
 }

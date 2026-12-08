@@ -33,6 +33,7 @@ import {
   type DataProblem,
   type DataRow,
   type DataScalarType,
+  type DataRender,
   type DataView,
 } from "./data-tree.ts";
 
@@ -135,6 +136,9 @@ export function buildYamlView(source: string): DataView {
     const line = keyNode ? linesOf(keyNode, valueLine)[0] : valueLine;
     const row: YamlRow = { key, kind: "scalar", line, lineEnd: Math.max(line, valueEnd) };
     if (key === "<<") row.merge = true;
+    // A scalar or alias key is source text; a complex key is not drawn as one.
+    if (keyNode?.range && (isScalar(keyNode) || isAlias(keyNode)))
+      row.keyRange = [keyNode.range[0], keyNode.range[1]];
     if (!node) {
       row.type = "null";
       row.value = "null";
@@ -144,6 +148,8 @@ export function buildYamlView(source: string): DataView {
       row.anchor = node.anchor;
     if ("tag" in node && typeof node.tag === "string" && node.tag) row.tag = node.tag;
 
+    if ((isScalar(node) || isAlias(node)) && node.range)
+      row.valueRange = [node.range[0], node.range[1]];
     if (isAlias(node)) {
       row.kind = "alias";
       row.value = (node as Alias).source;
@@ -224,7 +230,7 @@ export function yamlProblems(source: string): YamlProblem[] {
 }
 
 /** Render `source` into `host`, replacing what it held. */
-export function renderYamlInto(host: HTMLElement, source: string): { linesMapped: boolean } {
+export function renderYamlInto(host: HTMLElement, source: string): DataRender {
   return renderDataViewInto(
     host,
     buildYamlView(source),

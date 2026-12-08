@@ -119,7 +119,9 @@ export const LANGUAGE_EXTENSIONS: Record<DocumentLanguage, readonly string[]> = 
   plaintext: [CANONICAL_EXTENSION.plaintext, "text"],
   javascript: ["js", "mjs", "cjs"],
   css: ["css"],
-  json: ["json"],
+  // JSONC (comments, trailing commas) is read by the same parser, which notes
+  // them instead of failing.
+  json: ["json", "jsonc"],
   yaml: [CANONICAL_EXTENSION.yaml, "yml"],
 };
 

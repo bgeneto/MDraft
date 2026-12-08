@@ -407,7 +407,8 @@ console.log("\n=== LaTeX detection ===");
   check(
     ["app.js", "app.mjs", "app.CJS"].every((name) => languageForExtension(name) === "javascript") &&
       languageForExtension("style.CSS") === "css" &&
-      languageForExtension("package.json") === "json",
+      languageForExtension("package.json") === "json" &&
+      languageForExtension("tsconfig.JSONC") === "json",
     "web source extensions resolve to their syntax languages",
   );
   check(

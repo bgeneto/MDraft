@@ -22,6 +22,7 @@ import {
   lineIndex,
   renderDataViewInto,
   type DataProblem,
+  type DataRender,
   type DataRow,
   type DataView,
 } from "./data-tree.ts";
@@ -180,10 +181,11 @@ export function parseJson(source: string): Parsed {
    */
   const visit = (
     key: string | null,
-    keyStart: number | null,
+    keyRange: readonly [number, number] | null,
     depth: number,
     siblings: DataRow[] | null,
   ): void => {
+    const keyStart = keyRange?.[0] ?? null;
     skip();
     const start = at;
     if (depth > PARSE_DEPTH_LIMIT) {
@@ -200,12 +202,14 @@ export function parseJson(source: string): Parsed {
       line: line(keyStart ?? start),
       lineEnd: line(keyStart ?? start),
     };
+    if (keyRange) row.keyRange = keyRange;
     if (keep) {
       if (siblings) siblings.push(row);
       else topRow = row;
     }
     const finish = (): void => {
       row.lineEnd = Math.max(row.line, line(Math.max(start, at - 1)));
+      if (row.kind === "scalar" && at > start) row.valueRange = [start, at];
     };
     const character = source[at];
 
@@ -225,9 +229,9 @@ export function parseJson(source: string): Parsed {
       for (;;) {
         skip();
         let childKey: string;
-        let childKeyStart: number | null = null;
+        let childKeyRange: readonly [number, number] | null = null;
         if (object) {
-          childKeyStart = at;
+          const childKeyStart = at;
           if (source[at] !== '"') {
             const found = source[at];
             throw new JsonSyntaxError(
@@ -238,6 +242,7 @@ export function parseJson(source: string): Parsed {
             );
           }
           childKey = parseString();
+          childKeyRange = [childKeyStart, at];
           const previous = seen.get(childKey);
           if (previous !== undefined) {
             report(
@@ -253,7 +258,7 @@ export function parseJson(source: string): Parsed {
         } else {
           childKey = `[${row.count}]`;
         }
-        visit(childKey, childKeyStart, depth + 1, keep ? row.children : null);
+        visit(childKey, childKeyRange, depth + 1, keep ? row.children : null);
         row.count++;
         skip();
         if (source[at] === ",") {
@@ -373,7 +378,7 @@ export function jsonProblems(source: string): DataProblem[] {
 }
 
 /** Render `source` into `host`, replacing what it held. */
-export function renderJsonInto(host: HTMLElement, source: string): { linesMapped: boolean } {
+export function renderJsonInto(host: HTMLElement, source: string): DataRender {
   const view = buildJsonView(source);
   const { comments, trailingCommas } = view.parsed;
   const notes: DataProblem[] = [];

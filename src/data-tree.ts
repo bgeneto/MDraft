@@ -41,6 +41,9 @@ export interface DataRow {
   /** 1-based source lines. */
   line: number;
   lineEnd: number;
+  /** Source offsets of the key and of a scalar or alias value, for word sync. */
+  keyRange?: readonly [number, number];
+  valueRange?: readonly [number, number];
   children?: DataRow[];
 }
 
@@ -102,6 +105,29 @@ export function lineIndex(source: string): {
 
 type Doc = Pick<Document, "createElement">;
 
+/** A source range per `[data-b]` element, in `data-b` order (see source-map.ts). */
+export interface DataBlock {
+  src0: number;
+  src1: number;
+}
+
+/**
+ * Mark `element` as the rendering of `range`, so word sync finds its words in
+ * that stretch of the source. Badges, counts and hints are never marked: they
+ * are not source text.
+ */
+function mapTo(
+  element: HTMLElement,
+  range: readonly [number, number] | undefined,
+  blocks: DataBlock[],
+): HTMLElement {
+  if (range && range[1] > range[0]) {
+    element.dataset.b = String(blocks.length);
+    blocks.push({ src0: range[0], src1: range[1] });
+  }
+  return element;
+}
+
 function span(document: Doc, className: string, text: string): HTMLSpanElement {
   const element = document.createElement("span");
   element.className = className;
@@ -119,9 +145,11 @@ function rowHeader(
   row: DataRow,
   anchors: Map<string, DataRow>,
   labels: DataTreeLabels,
+  blocks: DataBlock[],
 ): HTMLElement[] {
   const parts: HTMLElement[] = [];
-  if (row.key !== null) parts.push(span(document, "tree-key", row.key));
+  if (row.key !== null)
+    parts.push(mapTo(span(document, "tree-key", row.key), row.keyRange, blocks));
   if (row.merge) parts.push(span(document, "tree-badge tree-badge-merge", "merge"));
   if (row.anchor) parts.push(span(document, "tree-anchor", `&${row.anchor}`));
   if (row.tag) parts.push(span(document, "tree-badge tree-badge-tag", row.tag));
@@ -129,7 +157,11 @@ function rowHeader(
     const label = row.kind === "map" ? labels.map : labels.seq;
     parts.push(span(document, "tree-badge", `${label} · ${row.count ?? 0}`));
   } else if (row.kind === "alias") {
-    const alias = span(document, "tree-alias", `*${row.value ?? ""}`);
+    const alias = mapTo(
+      span(document, "tree-alias", `*${row.value ?? ""}`),
+      row.valueRange,
+      blocks,
+    );
     const target = row.value ? anchors.get(row.value) : undefined;
     if (target) {
       // A click on the alias lands on the anchor (see the preview's mousedown).
@@ -140,7 +172,11 @@ function rowHeader(
   } else {
     const type = row.type ?? "string";
     parts.push(
-      span(document, `tree-value tree-${type}${row.block ? " tree-block" : ""}`, row.value ?? ""),
+      mapTo(
+        span(document, `tree-value tree-${type}${row.block ? " tree-block" : ""}`, row.value ?? ""),
+        row.valueRange,
+        blocks,
+      ),
       span(document, `tree-badge tree-badge-${type}`, type),
     );
   }
@@ -153,6 +189,7 @@ function renderRow(
   row: DataRow,
   anchors: Map<string, DataRow>,
   labels: DataTreeLabels,
+  blocks: DataBlock[],
 ): HTMLElement {
   if (row.anchor) anchors.set(row.anchor, row);
   if (row.children) {
@@ -162,12 +199,12 @@ function renderRow(
     anchorLines(details, row);
     const summary = document.createElement("summary");
     summary.className = "tree-row";
-    summary.append(...rowHeader(document, row, anchors, labels));
+    summary.append(...rowHeader(document, row, anchors, labels, blocks));
     details.append(summary);
     const children = document.createElement("div");
     children.className = "tree-children";
     for (const child of row.children) {
-      children.append(renderRow(document, child, anchors, labels));
+      children.append(renderRow(document, child, anchors, labels, blocks));
     }
     details.append(children);
     return details;
@@ -175,7 +212,7 @@ function renderRow(
   const element = document.createElement("div");
   element.className = "tree-row tree-leaf";
   anchorLines(element, row);
-  element.append(...rowHeader(document, row, anchors, labels));
+  element.append(...rowHeader(document, row, anchors, labels, blocks));
   return element;
 }
 
@@ -190,6 +227,12 @@ function problemRow(document: Doc, problem: DataProblem): HTMLElement {
     span(document, "tree-problem-message", problem.message),
   );
   return item;
+}
+
+/** What a render hands to the preview: line anchors and word-sync blocks. */
+export interface DataRender {
+  linesMapped: boolean;
+  blocks: DataBlock[];
 }
 
 /**
@@ -208,8 +251,9 @@ export function renderDataViewInto(
   } = {
     className: "",
   },
-): { linesMapped: boolean } {
+): DataRender {
   const document = host.ownerDocument;
+  const blocks: DataBlock[] = [];
   const root = document.createElement("div");
   root.className = `tree-preview ${options.className}`.trim();
   for (const note of options.notes ?? []) root.append(problemRow(document, note));
@@ -227,7 +271,7 @@ export function renderDataViewInto(
     }
     const problems = entry.problems.filter(listed);
     for (const problem of problems) section.append(problemRow(document, problem));
-    if (entry.root) section.append(renderRow(document, entry.root, new Map(), labels));
+    if (entry.root) section.append(renderRow(document, entry.root, new Map(), labels, blocks));
     else if (problems.length === 0) section.append(span(document, "tree-empty", "Empty document"));
     root.append(section);
   });
@@ -239,5 +283,5 @@ export function renderDataViewInto(
     root.append(notice);
   }
   host.replaceChildren(root);
-  return { linesMapped: host.querySelectorAll("[data-line]").length >= 2 };
+  return { linesMapped: host.querySelectorAll("[data-line]").length >= 2, blocks };
 }

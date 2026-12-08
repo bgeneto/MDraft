@@ -778,6 +778,9 @@ try {
     ["single-column.typ", "document"],
     ["two-columns.typ", "pages"],
     ["prose.html", "html"],
+    ["prose.txt", "plaintext"],
+    ["prose.yaml", "yaml"],
+    ["prose.json", "json"],
   ]) {
     if (onlyModes.length && !onlyModes.includes(mode)) continue;
     currentMode = mode;
@@ -1026,6 +1029,43 @@ try {
         Math.abs(after - before) < 40,
         "pages: a tab switch restores the preview place",
         JSON.stringify({ before, after }),
+      );
+    }
+
+    if (!baseline && (mode === "plaintext" || mode === "yaml" || mode === "json")) {
+      // Leave the tab and come back: the restored preview must still pair with
+      // the source, in both directions.
+      await invoke("plugin:event|emit", {
+        event: "open-files",
+        payload: [path.join(repo, "samples/word-sync.md")],
+      });
+      await wait(`document.title.includes('word-sync.md')`);
+      await sleep(400);
+      await page.evaluate(
+        `[...document.querySelectorAll('.doc-tab')].find((tab) => tab.textContent.includes(${JSON.stringify(file)}))?.click()`,
+      );
+      await wait(`document.title.includes(${JSON.stringify(file)})`);
+      await wait(`document.getElementById('preview').textContent.includes('syncprobe095')`);
+      await sleep(500);
+      await page.evaluate(installProbe);
+      const returned = [];
+      for (const direction of ["source", "preview"]) {
+        for (const n of [20, 48, 76]) {
+          const word = `syncprobe0${n}`;
+          await sleep(200);
+          if (direction === "source") await scrollSourceTo(word);
+          else if (!(await scrollPreviewTo(word, mode))) {
+            returned.push(null);
+            continue;
+          }
+          const measured = await settle(word, mode);
+          returned.push(measured ? Number((measured.error / measured.height).toFixed(2)) : null);
+        }
+      }
+      check(
+        returned.every((lines) => lines !== null && lines <= 1),
+        `${mode}: after a tab switch both panes still pair within one line`,
+        JSON.stringify(returned),
       );
     }
 

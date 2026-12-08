@@ -737,6 +737,7 @@ const SUITES = [
     kind: "cdp",
     script: "data-files-gui-test.mjs",
     doc: "samples/data-files/notes.txt",
+    safeWithInstalledApp: true,
   },
   {
     id: "p0-lifecycle",

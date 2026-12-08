@@ -236,6 +236,31 @@ console.log("\n=== agreement with JSON.parse ===");
   }
 }
 
+console.log("\n=== word-sync ranges ===");
+{
+  // Word sync finds a row's words in these source ranges, so each must cover
+  // exactly the token the tree shows.
+  const source =
+    '{\n  "name": "MDraft",\n  "n": -1.5e3,\n  "ok": true,\n  "list": ["first item", null],\n  "esc\\u00e9": "a\\nb"\n}\n';
+  const root = parseJson(source).root;
+  const slice = (range) => (range ? source.slice(range[0], range[1]) : null);
+  check(slice(find(root, "name").keyRange) === '"name"', "a key covers its quoted token");
+  check(slice(find(root, "name").valueRange) === '"MDraft"', "a string covers its quoted token");
+  check(slice(find(root, "n").valueRange) === "-1.5e3", "a number covers its spelling");
+  check(slice(find(root, "ok").valueRange) === "true", "a literal covers its word");
+  check(
+    slice(find(root, "[0]").valueRange) === '"first item"' &&
+      find(root, "[0]").keyRange === undefined,
+    "an array item covers its token; its index is not source text",
+  );
+  check(
+    slice(find(root, "esc\u00e9").keyRange) === '"esc\\u00e9"' &&
+      slice(find(root, "esc\u00e9").valueRange) === '"a\\nb"',
+    "escaped tokens are covered whole",
+  );
+  check(find(root, "list").valueRange === undefined, "an array has no value range");
+}
+
 const failed = checks.filter((entry) => !entry.ok);
 console.log(`\n${checks.length - failed.length}/${checks.length} passed`);
 if (failed.length > 0) process.exit(1);

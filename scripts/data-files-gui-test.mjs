@@ -51,6 +51,17 @@ async function waitFor(expression, timeout = 20_000) {
   return false;
 }
 
+/** Poll `read` until it returns `expected`; the last value read. */
+async function waitForValue(read, expected, timeout = 5_000) {
+  const deadline = Date.now() + timeout;
+  let value = await read();
+  while (value !== expected && Date.now() < deadline) {
+    await sleep(120);
+    value = await read();
+  }
+  return value;
+}
+
 const VIEW = "document.querySelector('.cm-content').cmTile.root.view";
 const tab = (name) =>
   `[...document.querySelectorAll('.doc-tab')].find((t) => t.querySelector('.doc-tab-name')?.textContent === ${JSON.stringify(name)})`;
@@ -103,6 +114,70 @@ async function sourceScrollMovesPreview() {
   return waitFor(`document.getElementById('preview-pane').scrollTop > 200`, 5_000);
 }
 
+/** The words the preview paints for the source selection, joined. */
+const paintedText = () =>
+  evaluate(`(() => {
+    const h = CSS.highlights?.get("mdraft-sync") ?? CSS.highlights?.get("mdraft-sync-peak");
+    return h ? [...h].map((r) => r.toString()).join("") : "";
+  })()`);
+/** The text of the preview element holding the first painted word. */
+const paintedContext = () =>
+  evaluate(`(() => {
+    const h = CSS.highlights?.get("mdraft-sync") ?? CSS.highlights?.get("mdraft-sync-peak");
+    const range = h ? [...h][0] : null;
+    return range ? range.startContainer.parentElement.closest("[data-line]")?.textContent ?? "" : "";
+  })()`);
+/** Select `word` in the source, inside the first occurrence of `context`. */
+async function selectSourceWord(context, word) {
+  await evaluate(`(() => {
+    const v = ${VIEW};
+    const text = v.state.doc.toString();
+    const at = text.indexOf(${JSON.stringify(context)}) + ${JSON.stringify(context)}.indexOf(${JSON.stringify(word)});
+    v.focus();
+    v.dispatch({ selection: { anchor: at, head: at + ${word.length} }, userEvent: "select", scrollIntoView: true });
+  })()`);
+}
+/**
+ * Select `word` in the preview, inside the first text node whose text contains
+ * `context`; returns the source line the editor marks, or null. The editor
+ * draws only the lines on screen, so `sourceContext` is scrolled into view first.
+ */
+async function selectPreviewWord(context, word, sourceContext = context) {
+  await evaluate(`(() => {
+    const v = ${VIEW};
+    const at = v.state.doc.toString().indexOf(${JSON.stringify(sourceContext)});
+    v.dispatch({ effects: v.constructor.scrollIntoView(at, { y: "center" }) });
+  })()`);
+  await sleep(300);
+  await evaluate(`(() => {
+    const walker = document.createTreeWalker(document.getElementById('preview'), NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node && !node.textContent.includes(${JSON.stringify(context)})) node = walker.nextNode();
+    const at = node.textContent.indexOf(${JSON.stringify(context)}) + ${JSON.stringify(context)}.indexOf(${JSON.stringify(word)});
+    const range = document.createRange();
+    range.setStart(node, at);
+    range.setEnd(node, at + ${word.length});
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+  })()`);
+  const marked = await waitFor(
+    `[...document.querySelectorAll('.cm-sync-word')].map((m) => m.textContent).join('') === ${JSON.stringify(word)}`,
+    5_000,
+  );
+  const line = marked
+    ? await evaluate(
+        `(() => { const v = ${VIEW}; const mark = document.querySelector('.cm-sync-word'); return v.state.doc.lineAt(v.posAtDOM(mark)).number; })()`,
+      )
+    : null;
+  await evaluate(`window.getSelection().removeAllRanges()`);
+  return line;
+}
+const sourceLineOf = (context) =>
+  evaluate(
+    `(() => { const v = ${VIEW}; return v.state.doc.lineAt(v.state.doc.toString().indexOf(${JSON.stringify(context)})).number; })()`,
+  );
 try {
   check(await waitFor(`!!document.querySelector('.cm-content')`, 30_000), "the editor is ready");
   await menu("view.split");
@@ -138,6 +213,22 @@ try {
     `block ${textLine}, caret ${textCaret}`,
   );
   check(await sourceScrollMovesPreview(), "scrolling the source scrolls the preview");
+
+  // Word sync: the preview is the text itself, so a word selected on either
+  // side is painted on the other, as in Markdown.
+  check(
+    await waitFor(`window.__mdraftDebug?.wordMapDoneAt != null`, 10_000),
+    "the word map is built for plain text",
+  );
+  await selectSourceWord("of a poem", "poem");
+  const painted = await waitForValue(paintedText, "poem");
+  check(painted === "poem", "a word selected in the source is painted in the preview", painted);
+  const textMark = await selectPreviewWord("line two keeps", "keeps");
+  check(
+    textMark === (await sourceLineOf("line two keeps")),
+    "a word selected in the preview is marked on its source line",
+    String(textMark),
+  );
 
   // ---------------------------------------------------------------------------
   console.log("\n=== config.yaml ===");
@@ -202,6 +293,54 @@ try {
     `row ${yamlRowLine}`,
   );
   check(await sourceScrollMovesPreview(), "scrolling the source scrolls the tree");
+
+  // Word sync: every key and value is source text with its exact range.
+  await selectSourceWord("label: item 42", "item");
+  const yamlPainted = await waitForValue(paintedText, "item", 10_000);
+  check(
+    yamlPainted === "item",
+    "a value word selected in the source is painted in the tree",
+    yamlPainted,
+  );
+  check(
+    /label.*item 42/.test(await paintedContext()),
+    "the paint is on that row, not another 'item'",
+  );
+  await selectSourceWord("description: |", "description");
+  check((await waitForValue(paintedText, "description")) === "description", "a key is painted too");
+  await evaluate(
+    `(() => { const row = [...document.querySelectorAll('#preview details')].find((d) => d.querySelector(':scope > summary .tree-key')?.textContent === 'service'); row.open = false; })()`,
+  );
+  await selectSourceWord("A block scalar", "scalar");
+  check(
+    (await waitForValue(paintedText, "scalar")) === "scalar" &&
+      (await evaluate(
+        `[...document.querySelectorAll('#preview details')].find((d) => d.querySelector(':scope > summary .tree-key')?.textContent === 'service').open`,
+      )),
+    "a word in a collapsed node opens it and is painted",
+  );
+  const yamlMark = await selectPreviewWord("item 42", "item", "label: item 42");
+  check(
+    yamlMark === (await sourceLineOf("label: item 42")),
+    "a word selected in the tree is marked on its source line",
+    String(yamlMark),
+  );
+  const badgeMark = await evaluate(`(() => {
+    const badge = document.querySelector('#preview .tree-badge-hint');
+    const range = document.createRange();
+    range.selectNodeContents(badge);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+    return true;
+  })()`);
+  await sleep(600);
+  check(
+    badgeMark && (await evaluate(`document.querySelectorAll('.cm-sync-word').length`)) === 0,
+    "a hint badge is not source text and marks nothing",
+  );
+  await evaluate(`window.getSelection().removeAllRanges()`);
 
   const yamlOriginal = await editorText();
   await setText("key: [1, 2\nother: value\n");
@@ -274,6 +413,25 @@ try {
     `row ${jsonRowLine}`,
   );
   check(await sourceScrollMovesPreview(), "scrolling the source scrolls the tree");
+
+  // Word sync, as in YAML.
+  await selectSourceWord('"label": "item 42"', "item");
+  const jsonPainted = await waitForValue(paintedText, "item", 10_000);
+  check(
+    jsonPainted === "item",
+    "a value word selected in the source is painted in the tree",
+    jsonPainted,
+  );
+  check(
+    /label.*item 42/.test(await paintedContext()),
+    "the paint is on that row, not another 'item'",
+  );
+  const jsonMark = await selectPreviewWord("item 42", "42", '"label": "item 42"');
+  check(
+    jsonMark === (await sourceLineOf('"label": "item 42"')),
+    "a word selected in the tree is marked on its source line",
+    String(jsonMark),
+  );
 
   const jsonOriginal = await editorText();
   await setText('{"a": 1,\n "b": }\n');

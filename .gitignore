@@ -198,6 +198,9 @@ Thumbs.db
 !/samples/scroll-sync/prose.adoc
 !/samples/scroll-sync/prose.html
 !/samples/scroll-sync/prose.md
+!/samples/scroll-sync/prose.txt
+!/samples/scroll-sync/prose.yaml
+!/samples/scroll-sync/prose.json
 !/samples/scroll-sync/single-column.typ
 !/samples/scroll-sync/two-columns.typ
 !/samples/typst-pages.typ

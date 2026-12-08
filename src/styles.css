@@ -1503,21 +1503,25 @@ body.resizing iframe {
   padding-left: 0.9em;
   border-left: 1px solid var(--border);
 }
+/* A row flows as text: a long value starts beside its key and wraps under it,
+   as it does in the source. A flex row moved the whole value below the key,
+   one line lower than the source line scroll sync pairs it with. */
 .tree-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.25em 0.55em;
+  display: block;
   padding: 0.05em 0;
 }
 summary.tree-row {
   cursor: pointer;
   display: list-item;
 }
-summary.tree-row > * + * {
+.tree-row > * + * {
   margin-left: 0.55em;
 }
+/* Keys share the values' font: rows of mixed fonts have text boxes of different
+   heights, and scroll sync groups a row's words by their box centres, so a key
+   in another font would no longer anchor the line it opens. */
 .tree-key {
+  font-family: var(--font-code);
   font-weight: var(--weight-strong);
   color: var(--fg);
 }
@@ -1532,7 +1536,7 @@ summary.tree-row > * + * {
 }
 .tree-value.tree-block {
   display: block;
-  flex-basis: 100%;
+  margin: 0.25em 0 0;
   white-space: pre-wrap;
   padding: 0.3em 0.6em;
   background: var(--code-bg);
