@@ -573,7 +573,10 @@ fn enabled_for(state: &MenuState, id: &str) -> Option<bool> {
         state.document_language.as_str(),
         "javascript" | "css" | "json"
     );
+    // Format Document is the one `format.` row a source file keeps: it runs
+    // Prettier, not a Markdown edit, and `can_format` already gates it.
     if source
+        && id != "format.document"
         && (id.starts_with("format.")
             || id.starts_with("para.")
             || id.starts_with("insert.")
@@ -2104,6 +2107,9 @@ mod tests {
             }
             assert_eq!(enabled_for(&state, "file.save"), Some(true));
             assert_eq!(enabled_for(&state, "tools.spellcheck"), Some(true));
+            assert_eq!(enabled_for(&state, "format.document"), Some(true));
+            state.can_format = false;
+            assert_eq!(enabled_for(&state, "format.document"), Some(false));
         }
     }
 

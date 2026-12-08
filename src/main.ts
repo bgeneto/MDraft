@@ -13258,6 +13258,8 @@ const EDITOR_KEY_IDS = new Set([
 function commandRefusedReason(_id: string): string | null {
   if (
     api.isWebSource(doc.language) &&
+    // Format Document runs Prettier on source files; `formatUnavailableReason` gates it.
+    _id !== "format.document" &&
     (_id.startsWith("format.") ||
       _id.startsWith("para.") ||
       _id.startsWith("insert.") ||
