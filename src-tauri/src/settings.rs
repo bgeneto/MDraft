@@ -388,6 +388,11 @@ pub struct PresetOverride {
     pub oldstyle_figures: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slashed_zero: Option<bool>,
+    /// Preview leading by name (`compact`, `normal`, `wide`). Stored as a
+    /// string, not validated here: the frontend resolves an unknown name to
+    /// the preset's own default, so a hand-edited file still loads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_line_height: Option<String>,
 }
 
 /// One folder's explicit main LaTeX document.
@@ -2032,6 +2037,45 @@ mod tests {
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert!(!back.rich_paste);
         assert_eq!(back.rich_paste_images, "url");
+    }
+
+    #[test]
+    fn preview_line_height_round_trips_per_preset() {
+        let mut settings = Settings::default();
+        settings.preset_overrides.insert(
+            "renaissance".into(),
+            PresetOverride {
+                preview_line_height: Some("compact".into()),
+                ..PresetOverride::default()
+            },
+        );
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(json.contains("\"previewLineHeight\":\"compact\""));
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            back.preset_overrides["renaissance"]
+                .preview_line_height
+                .as_deref(),
+            Some("compact")
+        );
+    }
+
+    #[test]
+    fn preset_override_without_preview_line_height_still_loads() {
+        // A file written before the field existed, plus a hand-edited name this
+        // build does not know: both load, and the absent one is not written back.
+        let json = r#"{"presetOverrides":{"system":{"bodyFontSize":18},"notebook":{"previewLineHeight":"airy"}}}"#;
+        let parsed: Settings = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed.preset_overrides["system"].body_font_size, Some(18));
+        assert_eq!(parsed.preset_overrides["system"].preview_line_height, None);
+        assert_eq!(
+            parsed.preset_overrides["notebook"]
+                .preview_line_height
+                .as_deref(),
+            Some("airy")
+        );
+        let out = serde_json::to_string(&parsed.preset_overrides["system"]).unwrap();
+        assert!(!out.contains("previewLineHeight"));
     }
 
     #[test]

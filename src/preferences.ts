@@ -17,8 +17,8 @@ import {
   type TexmfPreferencesHost,
 } from "./latex-texmf-preferences.ts";
 import {
+  activePresetFor,
   BUNDLED_FAMILIES,
-  CUSTOM_PRESET,
   CUSTOM_PRESET_ID,
   DEFAULT_BODY_FONT_SIZE,
   DEFAULT_CODE_SCALE,
@@ -27,8 +27,10 @@ import {
   DEFAULT_MATH_SCALE,
   EDITOR_LINE_HEIGHTS,
   FONT_SUGGESTIONS,
+  isPreviewLineHeight,
   PRESET_CHOICES,
-  TYPOGRAPHY_PRESETS,
+  presetPreviewLineHeight,
+  previewLineHeightFor,
   TYPOGRAPHY_ROLES,
   type TypographyPreset,
   type TypographyRole,
@@ -551,39 +553,9 @@ function presetById(id: string): TypographyPreset | null {
   return PRESET_CHOICES.find((preset) => preset.id === id) ?? null;
 }
 
-/**
- * The preset whose live values match a built-in exactly.
- *
- * Only used when `typographyPreset` is empty (a file written before the field
- * existed) or unknown. Custom is deliberately absent from
- * `TYPOGRAPHY_PRESETS`, so an untouched System setup can never be detected as
- * Custom.
- */
-function detectedPreset(host: PreferencesHost): TypographyPreset | null {
-  const settings = host.settings() as unknown as Record<string, unknown>;
-  const resolve = (key: string): unknown => {
-    const raw = settings[key];
-    const role = TYPOGRAPHY_ROLES.find((entry) => entry.id === key);
-    if (role && (raw === "" || raw === undefined || raw === null)) return role.fallback;
-    return raw;
-  };
-  return (
-    TYPOGRAPHY_PRESETS.find((preset) =>
-      Object.entries(preset.values).every(([key, value]) => resolve(key) === value),
-    ) ?? null
-  );
-}
-
-/**
- * The active preset: the stored id when it names one, otherwise the detected
- * built-in, otherwise Custom.
- *
- * A stored id wins over detection. That is the whole difference from the old
- * model: editing a face no longer changes which preset is active.
- */
+/** The active preset; see `activePresetFor`. */
 function activePreset(host: PreferencesHost): TypographyPreset {
-  const stored = host.settings().typographyPreset;
-  return (stored ? presetById(stored) : null) ?? detectedPreset(host) ?? CUSTOM_PRESET;
+  return activePresetFor(host.settings());
 }
 
 function presetFace(preset: TypographyPreset, role: TypographyRole): string {
@@ -633,6 +605,13 @@ function captureOverride(settings: api.Settings, preset: TypographyPreset): api.
   for (const key of FLAG_KEYS) {
     const live = settings[key];
     if (live !== presetFlag(preset, key)) entry[key] = live;
+  }
+
+  // Preview leading has no top-level setting; it lives only in the preset's
+  // entry, so it is carried over rather than compared with a live value.
+  const leading = settings.presetOverrides?.[preset.id]?.previewLineHeight;
+  if (isPreviewLineHeight(leading) && leading !== presetPreviewLineHeight(preset)) {
+    entry.previewLineHeight = leading;
   }
 
   return entry;
@@ -729,6 +708,20 @@ function updateTypographyField<K extends keyof api.Settings>(
   } as Partial<api.Settings>);
 }
 
+/** Remember a preview line height for the active preset. */
+function updatePreviewLineHeight(host: PreferencesHost, value: api.PreviewLineHeight): void {
+  const preset = activePreset(host);
+  const next = overridesFor(host);
+  const settings = {
+    ...host.settings(),
+    presetOverrides: { ...next, [preset.id]: { ...next[preset.id], previewLineHeight: value } },
+  } as api.Settings;
+  const entry = captureOverride(settings, preset);
+  if (Object.keys(entry).length === 0) delete next[preset.id];
+  else next[preset.id] = entry;
+  host.update({ typographyPreset: preset.id, presetOverrides: next });
+}
+
 function presetAdjusted(host: PreferencesHost): boolean {
   return Object.keys(captureOverride(host.settings(), activePreset(host))).length > 0;
 }
@@ -769,13 +762,13 @@ function typographyRows(host: PreferencesHost, refresh: () => void): Row[] {
       kind: "note",
       label: "",
       text: presetAdjusted(host)
-        ? "Adjusted — this preset keeps your changes. Reset restores its built-in faces, sizes and OpenType options."
+        ? "Adjusted — this preset keeps your changes. Reset restores its built-in spacing, faces, sizes and OpenType options."
         : preset().note,
     },
     {
       kind: "button",
       label: "Defaults",
-      help: "Restores this preset's built-in faces, sizes and OpenType options. Other presets keep their changes. Click once to arm the reset, then again to confirm.",
+      help: "Restores this preset's built-in spacing, faces, sizes and OpenType options. Other presets keep their changes. Click once to arm the reset, then again to confirm.",
       text: resetLabel(),
       disabled: () => !presetAdjusted(host),
       action: () => {
@@ -798,7 +791,22 @@ function typographyRows(host: PreferencesHost, refresh: () => void): Row[] {
       label: "Installed fonts",
       text: systemFontsNote(),
     },
-    { kind: "heading", label: "Faces" },
+    { kind: "heading", label: "Spacing" },
+    {
+      kind: "select",
+      label: "Preview line height",
+      help: "Space between lines in the preview and exports. Remembered with this preset.",
+      options: [
+        ["compact", "Compact"],
+        ["normal", "Normal"],
+        ["wide", "Wide"],
+      ],
+      get: () => previewLineHeightFor(s()),
+      set: (value) => {
+        if (isPreviewLineHeight(value)) updatePreviewLineHeight(host, value);
+      },
+    },
+    { kind: "heading", label: "Typefaces" },
     {
       kind: "number",
       label: "Editor font size",
@@ -2057,7 +2065,7 @@ function buildSections(
         {
           kind: "select",
           label: "Line Height",
-          help: "Spacing between lines in the source pane: Compact is 1.3× the font size, Normal 1.5× and Wide 1.8×. The preview keeps its own reading line height.",
+          help: "Spacing between lines in the source pane: Compact is 1.3× the font size, Normal 1.5× and Wide 1.8×. The preview's line height belongs to the typography preset (Typography, Spacing).",
           options: [
             ["compact", "Compact"],
             ["normal", "Normal"],

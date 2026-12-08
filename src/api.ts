@@ -90,6 +90,8 @@ export type OnLaunch = "welcome" | "new" | "last" | "tabs";
 export type ImageRule = "assetsFolder" | "assetsDir" | "custom" | "keepOriginal";
 /** Spacing between source lines, as a named choice rather than a multiplier. */
 export type EditorLineHeight = "compact" | "normal" | "wide";
+/** Preview leading, stored by name per preset in `presetOverrides`. */
+export type PreviewLineHeight = "compact" | "normal" | "wide";
 
 /**
  * One pandoc export target.
@@ -220,6 +222,8 @@ export interface PresetOverride {
   tabularFigures?: boolean;
   oldstyleFigures?: boolean;
   slashedZero?: boolean;
+  /** A name from `PREVIEW_LINE_HEIGHTS`; absent or unknown means the preset's own. */
+  previewLineHeight?: PreviewLineHeight;
 }
 
 export interface Settings {
