@@ -122,6 +122,9 @@ Thumbs.db
 !/samples/asciidoc-reference.adoc
 !/samples/asciidoc-tour.adoc
 !/samples/chat-figures.md
+!/samples/data-files/config.yaml
+!/samples/data-files/notes.txt
+!/samples/data-files/catalog.json
 !/samples/export-tour.adoc
 !/samples/export-tour.md
 !/samples/feature-tour.md

@@ -434,6 +434,22 @@ const SUITES = [
     script: "plaintext-preview-unit.mjs",
   },
   {
+    // The YAML tree: 1.2 types, 1.1 hints, aliases kept as references, caps,
+    // per-document errors with positions, and Prettier's YAML formatting.
+    id: "yaml-preview-unit",
+    title: "YAML preview (unit)",
+    kind: "node",
+    script: "yaml-preview-unit.mjs",
+  },
+  {
+    // The JSON tree: JSONC read correctly, duplicate keys and 2^53 hints,
+    // errors with positions and a partial tree, caps, agreement with JSON.parse.
+    id: "json-preview-unit",
+    title: "JSON preview (unit)",
+    kind: "node",
+    script: "json-preview-unit.mjs",
+  },
+  {
     // Track W / GAP-006 slice 1: Open Folder (picker stubbed at the IPC
     // transport), lazy keyboard tree, the filter box and type-ahead, open from
     // the tree, confinement, Close Folder. Read-only fixture; no LaTeX engine.
@@ -711,6 +727,16 @@ const SUITES = [
     // Edits are unsaved in a hidden `.test-automation` instance; the only
     // filesystem output is the ignored scroll evidence under node_modules.
     safeWithInstalledApp: true,
+  },
+  {
+    // Plain text, YAML and JSON: the as-written text preview, the structured
+    // trees, alias and row clicks, scroll sync, lint and Format Document.
+    // Edits stay in the buffer; the fixtures are never saved.
+    id: "data-files",
+    title: "Plain text, YAML and JSON previews",
+    kind: "cdp",
+    script: "data-files-gui-test.mjs",
+    doc: "samples/data-files/notes.txt",
   },
   {
     id: "p0-lifecycle",

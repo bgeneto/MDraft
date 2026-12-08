@@ -1480,6 +1480,116 @@ body.resizing iframe {
   overflow-wrap: anywhere;
 }
 
+/* YAML and JSON: a tree of what the file means (data-tree.ts). Keys in the UI
+   face, values in the code face, the type as a quiet badge; a hint about how
+   another reader differs is the one loud part. */
+.tree-preview {
+  font-family: var(--font-ui);
+  font-size: 0.92em;
+  line-height: 1.55;
+}
+.tree-document + .tree-document {
+  margin-top: 1.2em;
+  padding-top: 0.8em;
+  border-top: 1px solid var(--border);
+}
+.tree-document-title {
+  font-weight: var(--weight-strong);
+  color: var(--muted);
+  margin-bottom: 0.4em;
+}
+.tree-children {
+  margin-left: 0.55em;
+  padding-left: 0.9em;
+  border-left: 1px solid var(--border);
+}
+.tree-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25em 0.55em;
+  padding: 0.05em 0;
+}
+summary.tree-row {
+  cursor: pointer;
+  display: list-item;
+}
+summary.tree-row > * + * {
+  margin-left: 0.55em;
+}
+.tree-key {
+  font-weight: var(--weight-strong);
+  color: var(--fg);
+}
+.tree-key::after {
+  content: ":";
+  color: var(--muted);
+}
+.tree-value {
+  font-family: var(--font-code);
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.tree-value.tree-block {
+  display: block;
+  flex-basis: 100%;
+  white-space: pre-wrap;
+  padding: 0.3em 0.6em;
+  background: var(--code-bg);
+  border-radius: 4px;
+}
+.tree-value.tree-null {
+  color: var(--muted);
+  font-style: italic;
+}
+.tree-anchor,
+.tree-alias {
+  font-family: var(--font-code);
+  color: var(--accent);
+}
+.tree-alias[data-jump-line] {
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+.tree-badge {
+  font-size: 0.78em;
+  padding: 0 0.45em;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.tree-badge-hint {
+  border-color: var(--compiled-warning, #b7791f);
+  color: var(--compiled-warning, #b7791f);
+  white-space: normal;
+}
+.tree-problem {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2em 0.6em;
+  margin: 0 0 0.5em;
+  padding: 0.4em 0.7em;
+  border-left: 3px solid var(--diagnostic-error, #d14343);
+  background: var(--accent-soft);
+  cursor: pointer;
+}
+.tree-problem-warning {
+  border-left-color: var(--compiled-warning, #b7791f);
+}
+.tree-problem-info {
+  border-left-color: var(--accent);
+  cursor: default;
+}
+.tree-problem-where {
+  font-weight: var(--weight-strong);
+}
+.tree-empty,
+.tree-truncated {
+  color: var(--muted);
+  font-style: italic;
+}
+
 .markdown-body h1,
 .markdown-body h2,
 .markdown-body h3,

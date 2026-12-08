@@ -154,7 +154,10 @@ fn is_pandoc_pdf(format: &ExportFormat) -> bool {
 fn export_enabled_for(format: &ExportFormat, language: &str) -> bool {
     // Plain text has no pandoc reader that keeps it as written: the Markdown
     // reader would re-interpret the very markup the plain-text preview avoids.
-    if matches!(language, "javascript" | "css" | "json" | "plaintext") {
+    if matches!(
+        language,
+        "javascript" | "css" | "json" | "yaml" | "plaintext"
+    ) {
         return false;
     }
     if is_pandoc_pdf(format) && language == "latex" {
@@ -573,7 +576,7 @@ fn is_checked(state: &MenuState, id: &str) -> bool {
 fn enabled_for(state: &MenuState, id: &str) -> Option<bool> {
     let source = matches!(
         state.document_language.as_str(),
-        "javascript" | "css" | "json"
+        "javascript" | "css" | "json" | "yaml"
     );
     // Format Document is the one `format.` row a source file keeps: it runs
     // Prettier, not a Markdown edit, and `can_format` already gates it.
@@ -2126,7 +2129,7 @@ mod tests {
 
     #[test]
     fn web_source_disables_markup_and_preview_actions() {
-        for language in ["javascript", "css", "json"] {
+        for language in ["javascript", "css", "json", "yaml"] {
             let mut state = MenuState::from_settings(&Settings::default());
             state.document_language = language.into();
             for id in [
@@ -2309,7 +2312,7 @@ mod tests {
                 assert_eq!(enabled_for(&state, id), Some(true), "{id} in {language}");
             }
         }
-        for language in ["html", "javascript", "css", "json"] {
+        for language in ["html", "javascript", "css", "json", "yaml", "plaintext"] {
             state.document_language = language.into();
             assert_eq!(
                 enabled_for(&state, "para.wrap"),
