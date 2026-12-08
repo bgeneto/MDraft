@@ -1317,13 +1317,18 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
         ],
       });
       syncEmmet(kind);
-      if (kind === "javascript" || kind === "css" || kind === "json") {
-        const name = kind === "javascript" ? "JavaScript" : kind === "css" ? "CSS" : "JSON";
+      if (kind === "javascript" || kind === "css" || kind === "json" || kind === "yaml") {
+        const name = { javascript: "JavaScript", css: "CSS", json: "JSON", yaml: "YAML" }[kind];
         const description = languages.find((entry) => entry.name === name);
         if (description)
           void description
             .load()
-            .then(install)
+            // YAML's mistakes are silent, so its parse errors are diagnostics too.
+            .then(async (support) =>
+              install(
+                kind === "yaml" ? [support, (await import("./yaml-lint.ts")).yamlLint()] : support,
+              ),
+            )
             .catch((error) => {
               console.warn(`[editor] the ${name} grammar could not be loaded: ${error}`);
             });

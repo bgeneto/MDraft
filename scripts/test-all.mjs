@@ -434,6 +434,14 @@ const SUITES = [
     script: "plaintext-preview-unit.mjs",
   },
   {
+    // The YAML tree: 1.2 types, 1.1 hints, aliases kept as references, caps,
+    // per-document errors with positions, and Prettier's YAML formatting.
+    id: "yaml-preview-unit",
+    title: "YAML preview (unit)",
+    kind: "node",
+    script: "yaml-preview-unit.mjs",
+  },
+  {
     // Track W / GAP-006 slice 1: Open Folder (picker stubbed at the IPC
     // transport), lazy keyboard tree, the filter box and type-ahead, open from
     // the tree, confinement, Close Folder. Read-only fixture; no LaTeX engine.

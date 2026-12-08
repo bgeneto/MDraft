@@ -97,6 +97,7 @@ export const CANONICAL_EXTENSION: Record<DocumentLanguage, string> = {
   javascript: "js",
   css: "css",
   json: "json",
+  yaml: "yaml",
 };
 
 /**
@@ -119,6 +120,7 @@ export const LANGUAGE_EXTENSIONS: Record<DocumentLanguage, readonly string[]> = 
   javascript: ["js", "mjs", "cjs"],
   css: ["css"],
   json: ["json"],
+  yaml: [CANONICAL_EXTENSION.yaml, "yml"],
 };
 
 /** A file extension without its dot, lowercased; null when there is none. */
@@ -225,6 +227,7 @@ export const LANGUAGE_LABEL: Record<DocumentLanguage, string> = {
   javascript: "JavaScript",
   css: "CSS",
   json: "JSON",
+  yaml: "YAML",
 };
 
 export interface DocumentTypeInput {

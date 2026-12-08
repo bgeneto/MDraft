@@ -148,6 +148,7 @@ here with its public purpose and, for owner sessions, to the private catalog.
 | `npm run latex:format:unit` | `node scripts/latex-format-unit.mjs` |
 | `npm run web:format:unit` | `node scripts/web-format-unit.mjs` |
 | `npm run plaintext:unit` | `node scripts/plaintext-preview-unit.mjs` |
+| `npm run yaml:unit` | `node scripts/yaml-preview-unit.mjs` |
 | `npm run audit` | `node scripts/audit-document.mjs` |
 | `npm run math` | `node scripts/math-render-check.mjs` |
 | `npm run syntax` | `node scripts/syntax-theme-test.mjs` |
