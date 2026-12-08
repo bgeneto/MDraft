@@ -25,59 +25,21 @@ import {
   type Node as YamlNode,
 } from "yaml";
 
-/** Rows past this are not rendered; a notice says so. */
-export const YAML_ROW_CAP = 5_000;
-/** Nesting past this is not rendered; a notice says so. */
-export const YAML_DEPTH_CAP = 64;
+import {
+  DATA_DEPTH_CAP,
+  DATA_ROW_CAP,
+  renderDataViewInto,
+  type DataDocumentView,
+  type DataProblem,
+  type DataRow,
+  type DataScalarType,
+  type DataView,
+} from "./data-tree.ts";
 
-export type YamlScalarType = "string" | "int" | "float" | "bool" | "null";
-
-export interface YamlRow {
-  /** The map key, `[index]` for a list item, or null for a document root. */
-  key: string | null;
-  kind: "map" | "seq" | "scalar" | "alias";
-  /** For a scalar: how a YAML 1.2 reader types it. */
-  type?: YamlScalarType;
-  /** For a scalar: its value as text; for an alias: the anchor name. */
-  value?: string;
-  /** A block scalar (`|` or `>`), shown with its line breaks. */
-  block?: boolean;
-  /** For a map or list: the number of entries. */
-  count?: number;
-  /** `&name` on this node. */
-  anchor?: string;
-  /** An explicit tag such as `!!str` or `!Ref`. */
-  tag?: string;
-  /** A `<<` merge key. */
-  merge?: boolean;
-  /** How a YAML 1.1 reader would read this plain scalar differently. */
-  hint?: string;
-  /** 1-based source lines. */
-  line: number;
-  lineEnd: number;
-  children?: YamlRow[];
-}
-
-export interface YamlProblem {
-  severity: "error" | "warning";
-  message: string;
-  line: number;
-  column: number;
-  /** Source offsets, for the editor's diagnostics. */
-  from: number;
-  to: number;
-}
-
-export interface YamlDocumentView {
-  root: YamlRow | null;
-  problems: YamlProblem[];
-}
-
-export interface YamlView {
-  documents: YamlDocumentView[];
-  /** Rows or depth past the caps were left out. */
-  truncated: boolean;
-}
+export { DATA_DEPTH_CAP as YAML_DEPTH_CAP, DATA_ROW_CAP as YAML_ROW_CAP };
+type YamlScalarType = DataScalarType;
+type YamlRow = DataRow;
+type YamlProblem = DataProblem;
 
 /** The first line of a parser message: the rest is a code frame the editor already shows. */
 function firstLine(message: string): string {
@@ -132,7 +94,7 @@ function scalarText(value: unknown): string {
 }
 
 /** Build the tree for `source`. Pure apart from the parser, so Node can test it. */
-export function buildYamlView(source: string): YamlView {
+export function buildYamlView(source: string): DataView {
   const lineCounter = new LineCounter();
   const parsed = parseAllDocuments(source, {
     lineCounter,
@@ -164,7 +126,7 @@ export function buildYamlView(source: string): YamlView {
     depth: number,
     keyNode?: YamlNode | null,
   ): YamlRow | null => {
-    if (rows >= YAML_ROW_CAP || depth > YAML_DEPTH_CAP) {
+    if (rows >= DATA_ROW_CAP || depth > DATA_DEPTH_CAP) {
       truncated = true;
       return null;
     }
@@ -240,7 +202,7 @@ export function buildYamlView(source: string): YamlView {
     return row;
   };
 
-  const documents: YamlDocumentView[] = [];
+  const documents: DataDocumentView[] = [];
   for (const document of Array.isArray(parsed) ? parsed : []) {
     const problems: YamlProblem[] = [
       ...document.errors.map((error) => ({ error, severity: "error" as const })),
@@ -261,122 +223,12 @@ export function yamlProblems(source: string): YamlProblem[] {
   return buildYamlView(source).documents.flatMap((document) => document.problems);
 }
 
-// ---------------------------------------------------------------------------
-// DOM
-// ---------------------------------------------------------------------------
-
-type Doc = Pick<Document, "createElement">;
-
-function span(document: Doc, className: string, text: string): HTMLSpanElement {
-  const element = document.createElement("span");
-  element.className = className;
-  element.textContent = text;
-  return element;
-}
-
-function anchorLines(element: HTMLElement, row: { line: number; lineEnd: number }): void {
-  element.dataset.line = String(row.line);
-  element.dataset.lineEnd = String(row.lineEnd);
-}
-
-function rowHeader(document: Doc, row: YamlRow, anchors: Map<string, YamlRow>): HTMLElement[] {
-  const parts: HTMLElement[] = [];
-  if (row.key !== null) parts.push(span(document, "yaml-key", row.key));
-  if (row.merge) parts.push(span(document, "yaml-badge yaml-badge-merge", "merge"));
-  if (row.anchor) parts.push(span(document, "yaml-anchor", `&${row.anchor}`));
-  if (row.tag) parts.push(span(document, "yaml-badge yaml-badge-tag", row.tag));
-  if (row.kind === "map" || row.kind === "seq") {
-    const label = row.kind === "map" ? "map" : "list";
-    parts.push(span(document, "yaml-badge", `${label} · ${row.count ?? 0}`));
-  } else if (row.kind === "alias") {
-    const alias = span(document, "yaml-alias", `*${row.value ?? ""}`);
-    const target = row.value ? anchors.get(row.value) : undefined;
-    if (target) {
-      // A click on the alias lands on the anchor (see the preview's mousedown).
-      alias.dataset.jumpLine = String(target.line);
-      alias.title = `Alias of &${row.value}, line ${target.line}`;
-    }
-    parts.push(alias, span(document, "yaml-badge", "alias"));
-  } else {
-    const value = span(
-      document,
-      `yaml-value yaml-${row.type ?? "string"}${row.block ? " yaml-block" : ""}`,
-      row.value ?? "",
-    );
-    parts.push(value);
-    parts.push(
-      span(document, `yaml-badge yaml-badge-${row.type ?? "string"}`, row.type ?? "string"),
-    );
-  }
-  if (row.hint) parts.push(span(document, "yaml-badge yaml-badge-hint", row.hint));
-  return parts;
-}
-
-function renderRow(document: Doc, row: YamlRow, anchors: Map<string, YamlRow>): HTMLElement {
-  if (row.anchor) anchors.set(row.anchor, row);
-  if (row.children) {
-    const details = document.createElement("details");
-    details.className = "yaml-node";
-    details.open = true;
-    anchorLines(details, row);
-    const summary = document.createElement("summary");
-    summary.className = "yaml-row";
-    summary.append(...rowHeader(document, row, anchors));
-    details.append(summary);
-    const children = document.createElement("div");
-    children.className = "yaml-children";
-    for (const child of row.children) children.append(renderRow(document, child, anchors));
-    details.append(children);
-    return details;
-  }
-  const element = document.createElement("div");
-  element.className = "yaml-row yaml-leaf";
-  anchorLines(element, row);
-  element.append(...rowHeader(document, row, anchors));
-  return element;
-}
-
 /** Render `source` into `host`, replacing what it held. */
 export function renderYamlInto(host: HTMLElement, source: string): { linesMapped: boolean } {
-  const document = host.ownerDocument;
-  const view = buildYamlView(source);
-  const root = document.createElement("div");
-  root.className = "yaml-preview";
-  const many = view.documents.length > 1;
-  view.documents.forEach((entry, index) => {
-    const section = document.createElement("section");
-    section.className = "yaml-document";
-    if (many) {
-      const heading = document.createElement("div");
-      heading.className = "yaml-document-title";
-      heading.textContent = `Document ${index + 1} of ${view.documents.length}`;
-      if (entry.root) anchorLines(heading, entry.root);
-      section.append(heading);
-    }
-    for (const problem of entry.problems) {
-      const item = document.createElement("div");
-      item.className = `yaml-problem yaml-problem-${problem.severity}`;
-      item.dataset.line = String(problem.line);
-      item.dataset.lineEnd = String(problem.line);
-      item.setAttribute("role", problem.severity === "error" ? "alert" : "note");
-      item.append(
-        span(document, "yaml-problem-where", `Line ${problem.line}, column ${problem.column}`),
-        span(document, "yaml-problem-message", problem.message),
-      );
-      section.append(item);
-    }
-    if (entry.root) section.append(renderRow(document, entry.root, new Map()));
-    else if (entry.problems.length === 0)
-      section.append(span(document, "yaml-empty", "Empty document"));
-    root.append(section);
-  });
-  if (view.documents.length === 0) root.append(span(document, "yaml-empty", "Empty YAML file"));
-  if (view.truncated) {
-    const notice = document.createElement("div");
-    notice.className = "yaml-truncated";
-    notice.textContent = `Only the first ${YAML_ROW_CAP.toLocaleString()} values (or ${YAML_DEPTH_CAP} levels) are shown.`;
-    root.append(notice);
-  }
-  host.replaceChildren(root);
-  return { linesMapped: host.querySelectorAll("[data-line]").length >= 2 };
+  return renderDataViewInto(
+    host,
+    buildYamlView(source),
+    { map: "map", seq: "list", emptyFile: "Empty YAML file" },
+    { className: "yaml-preview" },
+  );
 }

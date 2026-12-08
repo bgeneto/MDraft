@@ -442,6 +442,14 @@ const SUITES = [
     script: "yaml-preview-unit.mjs",
   },
   {
+    // The JSON tree: JSONC read correctly, duplicate keys and 2^53 hints,
+    // errors with positions and a partial tree, caps, agreement with JSON.parse.
+    id: "json-preview-unit",
+    title: "JSON preview (unit)",
+    kind: "node",
+    script: "json-preview-unit.mjs",
+  },
+  {
     // Track W / GAP-006 slice 1: Open Folder (picker stubbed at the IPC
     // transport), lazy keyboard tree, the filter box and type-ahead, open from
     // the tree, confinement, Close Folder. Read-only fixture; no LaTeX engine.
