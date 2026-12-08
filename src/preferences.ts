@@ -1974,7 +1974,7 @@ function buildSections(
         {
           kind: "select",
           label: "Default File Extension",
-          help: "Used for a new document, and for Save As when the buffer is not clearly another markup. Typst starts the editor in Typst mode, HTML in HTML mode, AsciiDoc in AsciiDoc mode, LaTeX in LaTeX mode; the other choices start in Markdown.",
+          help: "Used for a new document, and for Save As when the buffer is not clearly another markup. Typst starts the editor in Typst mode, HTML in HTML mode, AsciiDoc in AsciiDoc mode, LaTeX in LaTeX mode, Plain text as plain text with an unformatted preview; the other choices start in Markdown.",
           options: [
             ["md", "Markdown (.md)"],
             ["markdown", "Markdown (.markdown)"],

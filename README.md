@@ -176,6 +176,10 @@ To work with Typst files, choose **Tools › Check or Install Typst…**. For
 Pandoc exports, choose **Tools › Check or Install Pandoc…**. Neither is needed
 to edit or preview Markdown, AsciiDoc or HTML.
 
+Plain text files (`.txt`, `.text`) open as plain text: the preview shows every
+line and space as written, without interpreting Markdown, and the Markdown
+formatting commands are disabled. Rename a file to `.md` to edit it as Markdown.
+
 JavaScript (`.js`, `.mjs`, `.cjs`), CSS and JSON files can also be opened and
 edited with syntax highlighting. These source files do not have a live preview;
 open an HTML document to preview a page.

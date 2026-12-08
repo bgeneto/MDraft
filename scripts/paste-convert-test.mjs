@@ -227,11 +227,24 @@ console.log("\n=== save suggestion ===");
     `${preference.language}/${preference.extension}`,
   );
 
-  const text = suggest("# Title\n\nA **bold** sentence.", { defaultExtension: "txt" });
+  // A plain-text default starts the buffer as plain text; Markdown typed into
+  // it is offered as `.md`, because a `.txt` would reopen without its markup.
+  const plainDefault = {
+    language: "plaintext",
+    defaultExtension: "txt",
+    defaultLanguage: "plaintext",
+  };
+  const text = suggest("# Title\n\nA **bold** sentence.", plainDefault);
   check(
-    text.language === "markdown" && text.extension === "txt",
-    "a plain-text default survives detected Markdown",
+    text.language === "markdown" && text.extension === "md",
+    "detected Markdown under a plain-text default is offered as .md",
     `${text.language}/${text.extension}`,
+  );
+  const prose = suggest("Just a sentence.", plainDefault);
+  check(
+    prose.language === "plaintext" && prose.extension === "txt",
+    "undetected prose under a plain-text default stays .txt",
+    `${prose.language}/${prose.extension}`,
   );
 
   const tie = suggest("= Title\n\nA sentence.");
@@ -380,7 +393,8 @@ console.log("\n=== LaTeX detection ===");
   check(
     languageForExtension("notes.md") === "markdown" &&
       languageForExtension("notes.markdown") === "markdown" &&
-      languageForExtension("notes.txt") === "markdown" &&
+      languageForExtension("notes.txt") === "plaintext" &&
+      languageForExtension("notes.TEXT") === "plaintext" &&
       languageForExtension("paper.typ") === "typst" &&
       languageForExtension("page.htm") === "html" &&
       languageForExtension("doc.asciidoc") === "asciidoc",
@@ -3303,10 +3317,10 @@ console.log("\n=== status-bar document type ===");
     "a .typ file is Typst, from its extension",
     JSON.stringify(typ),
   );
-  const txt = saved("notes.txt", "markdown");
+  const txt = saved("notes.txt", "plaintext");
   check(
-    txt.label === "Plain Text" && txt.detail.includes("Markdown"),
-    "a .txt file is Plain Text, edited as Markdown",
+    txt.label === "Plain Text" && txt.detail.includes(".txt") && !txt.detail.includes("Markdown"),
+    "a .txt file is Plain Text, from its extension",
     JSON.stringify(txt),
   );
   check(saved("pkg.sty", "latex").label === "LaTeX", "a .sty package is LaTeX");

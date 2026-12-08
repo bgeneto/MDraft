@@ -35,7 +35,8 @@ export interface ClipboardChoice {
 }
 
 export interface Detection {
-  language: Exclude<DocumentLanguage, "javascript" | "css" | "json">;
+  // Detection names markup; plain text is what is left when none is found.
+  language: Exclude<DocumentLanguage, "plaintext" | "javascript" | "css" | "json">;
   score: number;
   runnerUp: number;
 }

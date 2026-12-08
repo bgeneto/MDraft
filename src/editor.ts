@@ -704,7 +704,9 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
   let currentLanguage: DocumentLanguage = "markdown";
   const completion = completionSupport();
   const activeCompletion = (): Extension =>
-    completionEnabled && currentLanguage !== "markdown" ? completion : [];
+    completionEnabled && currentLanguage !== "markdown" && currentLanguage !== "plaintext"
+      ? completion
+      : [];
   /// Which language the buffer is parsed as. A markdown editor that also edits
   /// Typst needs this to be switchable at runtime; a static extension could not be.
   const languageCompartment = new Compartment();
@@ -1339,6 +1341,12 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
       }
       if (kind === "markdown") {
         install(markdownSupport);
+        return;
+      }
+      if (kind === "plaintext") {
+        // No grammar: a `.txt` promises no markup, so nothing is coloured,
+        // folded or completed as if it were Markdown.
+        install([]);
         return;
       }
       if (kind === "html") {
