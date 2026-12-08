@@ -1377,7 +1377,7 @@ export function wrapPrintHtml(
     "@page{size:A4;margin:18mm 16mm}",
     "body{max-width:none;margin:0;padding:0;color:#1a1a1a;",
     "font-family:var(--font-body,Georgia,serif);",
-    "line-height:1.65;",
+    "line-height:var(--preview-line-height,1.65);",
     // Points rather than pixels: the page is a piece of paper, and the reader's
     // pixel size was chosen for a screen. 16px at 96dpi is 12pt.
     "font-size:calc(var(--body-size,16px) * 0.75)}",
@@ -1494,7 +1494,7 @@ export function wrapStandaloneHtml(
     "font-size:var(--body-size,16px);",
     "font-variant-numeric:var(--prose-figures,normal);",
     "font-variant-ligatures:common-ligatures contextual;",
-    "line-height:1.7}",
+    "line-height:var(--preview-line-height,1.7)}",
     "h1,h2,h3,h4,h5,h6{font-family:var(--font-heading,inherit);",
     "font-weight:var(--weight-strong,600);font-variant-numeric:normal}",
     "pre{background:rgba(127,127,127,.12);padding:12px 14px;border-radius:6px;overflow:auto;",

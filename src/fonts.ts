@@ -33,7 +33,7 @@
 //! would have to be renamed.
 
 import catalogue from "./assets/fonts/fonts.json";
-import type { EditorLineHeight } from "./api";
+import type { EditorLineHeight, PreviewLineHeight, Settings } from "./api";
 
 export interface BundledFace {
   file: string;
@@ -282,6 +282,31 @@ export const EDITOR_LINE_HEIGHTS: Record<EditorLineHeight, number> = {
 
 export const DEFAULT_EDITOR_LINE_HEIGHT: EditorLineHeight = "normal";
 
+/**
+ * Leading of the flowing previews (Markdown, AsciiDoc, plain text, YAML/JSON)
+ * and of their exports, keyed by the stored name.
+ *
+ * Wider than the editor's: prose is read in long lines, code is scanned. The
+ * value belongs to the typography preset. Defaults were chosen from each
+ * preset's measured faces: System and Serif have the largest x-height at their
+ * body size and read loose above Compact; Jost's own content box is 1.45 em, so
+ * Bauhaus cannot go tighter than Normal; Garamond, Playfair and Alegreya have
+ * small x-heights and keep Normal. Presets without a value use Normal.
+ */
+export const PREVIEW_LINE_HEIGHTS: Record<PreviewLineHeight, number> = {
+  compact: 1.45,
+  normal: 1.6,
+  wide: 1.8,
+};
+
+export const DEFAULT_PREVIEW_LINE_HEIGHT: PreviewLineHeight = "normal";
+
+export function isPreviewLineHeight(value: unknown): value is PreviewLineHeight {
+  return (
+    typeof value === "string" && Object.prototype.hasOwnProperty.call(PREVIEW_LINE_HEIGHTS, value)
+  );
+}
+
 export interface TypographyPreset {
   id: string;
   label: string;
@@ -299,6 +324,7 @@ export interface TypographyPreset {
     bodyFontSize?: number;
     mathFontScale?: number;
     codeFontScale?: number;
+    previewLineHeight?: PreviewLineHeight;
   };
   /**
    * The preset's built-in faces and OpenType switches.
@@ -341,6 +367,8 @@ export const TYPOGRAPHY_PRESETS: TypographyPreset[] = [
     note: "The default: no bundled faces. Prose, headings and code use whatever the operating system provides, so nothing is embedded in an export.",
     defaults: {
       mathFontScale: 95,
+      // Segoe UI / SF have a 0.50 em x-height: the largest of the presets.
+      previewLineHeight: "compact",
     },
     values: {
       ...ROLE_DEFAULTS,
@@ -358,6 +386,8 @@ export const TYPOGRAPHY_PRESETS: TypographyPreset[] = [
       bodyFontSize: 17,
       mathFontScale: 88,
       codeFontScale: 98,
+      // Source Serif 4 at 17 px has the largest x-height in pixels (8.1).
+      previewLineHeight: "compact",
     },
     values: {
       ...ROLE_DEFAULTS,
@@ -488,6 +518,56 @@ export const CUSTOM_PRESET: TypographyPreset = {
 
 /** The pills the Typography panel offers, in display order. */
 export const PRESET_CHOICES: TypographyPreset[] = [...TYPOGRAPHY_PRESETS, CUSTOM_PRESET];
+
+/**
+ * The preset whose live values match a built-in exactly.
+ *
+ * Only used when `typographyPreset` is empty (a file written before the field
+ * existed) or unknown. Custom is deliberately absent from
+ * `TYPOGRAPHY_PRESETS`, so an untouched System setup can never be detected as
+ * Custom.
+ */
+function detectedPreset(settings: Settings): TypographyPreset | null {
+  const record = settings as unknown as Record<string, unknown>;
+  const resolve = (key: string): unknown => {
+    const raw = record[key];
+    const role = TYPOGRAPHY_ROLES.find((entry) => entry.id === key);
+    if (role && (raw === "" || raw === undefined || raw === null)) return role.fallback;
+    return raw;
+  };
+  return (
+    TYPOGRAPHY_PRESETS.find((preset) =>
+      Object.entries(preset.values).every(([key, value]) => resolve(key) === value),
+    ) ?? null
+  );
+}
+
+/**
+ * The active preset: the stored id when it names one, otherwise the detected
+ * built-in, otherwise Custom. A stored id wins over detection, so editing a
+ * face never changes which preset is active.
+ */
+export function activePresetFor(settings: Settings): TypographyPreset {
+  const stored = settings.typographyPreset;
+  const named = stored ? PRESET_CHOICES.find((preset) => preset.id === stored) : undefined;
+  return named ?? detectedPreset(settings) ?? CUSTOM_PRESET;
+}
+
+/** A preset's built-in preview line height. */
+export function presetPreviewLineHeight(preset: TypographyPreset): PreviewLineHeight {
+  return preset.defaults?.previewLineHeight ?? DEFAULT_PREVIEW_LINE_HEIGHT;
+}
+
+/**
+ * The active preview line height name. There is no top-level setting: the
+ * value lives only in the active preset's override, and an absent or unknown
+ * (hand-edited) name resolves to the preset's own default.
+ */
+export function previewLineHeightFor(settings: Settings): PreviewLineHeight {
+  const preset = activePresetFor(settings);
+  const stored = settings.presetOverrides?.[preset.id]?.previewLineHeight;
+  return isPreviewLineHeight(stored) ? stored : presetPreviewLineHeight(preset);
+}
 
 // ---------------------------------------------------------------------------
 // Export embedding

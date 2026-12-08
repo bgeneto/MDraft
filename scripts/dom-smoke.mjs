@@ -1169,6 +1169,91 @@ check(
   lineHeightPref.restored === "normal" && lineHeightPref.restoredHeight === "22.5px",
 );
 
+// Preview line height lives in its own Spacing group before Typefaces, belongs
+// to the active preset, and drives the preview's measured leading.
+const previewLeading = await evaluate(`(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const showSection = (name) =>
+    [...document.querySelectorAll('.prefs-section')].find((s) => s.textContent === name)?.click();
+  showSection('Typography');
+  await sleep(250);
+  const groups = [...document.querySelectorAll('.prefs-group')].map((g) => g.textContent);
+  const labelOf = (row) => (row.querySelector('.prefs-label')?.textContent ?? '').replace('?', '').trim();
+  const select = () =>
+    [...document.querySelectorAll('.prefs-row')].find((r) => labelOf(r) === 'Preview line height')?.querySelector('select') ?? null;
+  const ratio = () => {
+    const style = getComputedStyle(document.getElementById('preview'));
+    return Math.round((parseFloat(style.lineHeight) / parseFloat(style.fontSize)) * 100) / 100;
+  };
+  const choose = (text) =>
+    [...document.querySelectorAll('.prefs-choice')].find((b) => b.textContent === text)?.click();
+  const note = () => [...document.querySelectorAll('.prefs-note')].map((n) => n.textContent).join(' ');
+  const stored = async () => (await window.__TAURI_INTERNALS__.invoke('get_settings')).presetOverrides?.system?.previewLineHeight ?? null;
+  if (!select()) return JSON.stringify({ found: false, groups });
+  const options = [...select().options].map((o) => o.value + '=' + o.textContent).join(',');
+  const initial = select().value;
+  const initialRatio = ratio();
+  const set = (value) => {
+    select().value = value;
+    select().dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  set('wide');
+  await sleep(350);
+  const wideRatio = ratio();
+  let wideStored = null;
+  for (let i = 0; i < 30 && wideStored !== 'wide'; i += 1) {
+    await sleep(100);
+    wideStored = await stored();
+  }
+  const adjusted = note().includes('Adjusted');
+  choose('Serif');
+  await sleep(350);
+  const serifValue = select()?.value ?? '';
+  choose('System');
+  await sleep(350);
+  const remembered = select()?.value ?? '';
+  const defaults = [...document.querySelectorAll('.prefs-row button')].find((b) => /Reset/.test(b.textContent));
+  defaults?.click();
+  await sleep(100);
+  defaults?.click();
+  await sleep(350);
+  return JSON.stringify({
+    found: true, groups, options, initial, initialRatio, wideRatio, wideStored, adjusted,
+    serifValue, remembered, reset: select()?.value ?? '', resetRatio: ratio(),
+  });
+})()`);
+console.log("\n=== Preview line height preference ===");
+console.log(`  ${JSON.stringify(previewLeading)}`);
+const spacingAt = previewLeading.groups?.indexOf("Spacing") ?? -1;
+check(
+  "Spacing comes before Typefaces, and Faces is renamed",
+  spacingAt >= 0 &&
+    spacingAt + 1 === previewLeading.groups.indexOf("Typefaces") &&
+    !previewLeading.groups.includes("Faces"),
+);
+check(
+  "Preview line height offers Compact, Normal and Wide",
+  previewLeading.options === "compact=Compact,normal=Normal,wide=Wide",
+);
+check(
+  "System starts at Compact (1.45) and Wide sets 1.8 in the preview",
+  previewLeading.initial === "compact" &&
+    previewLeading.initialRatio === 1.45 &&
+    previewLeading.wideRatio === 1.8,
+);
+check(
+  "the choice is stored with the preset and marks it Adjusted",
+  previewLeading.wideStored === "wide" && previewLeading.adjusted === true,
+);
+check(
+  "another preset keeps its own value, and switching back restores it",
+  previewLeading.serifValue === "compact" && previewLeading.remembered === "wide",
+);
+check(
+  "Defaults restores the preset's own line height",
+  previewLeading.reset === "compact" && previewLeading.resetRatio === 1.45,
+);
+
 // Close with Escape.
 const closed = await evaluate(`(() => {
   const overlay = document.querySelector('.prefs-overlay');

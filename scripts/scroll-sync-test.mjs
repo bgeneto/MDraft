@@ -763,6 +763,81 @@ async function checkResize(mode) {
   await sleep(500);
 }
 
+/**
+ * Set the active preset's Preview line height through the real Preferences
+ * control, close the panel, and return the preview's measured leading ratio.
+ */
+async function setPreviewLeading(name) {
+  return page.evaluate(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const overlay = () => document.querySelector('.prefs-overlay');
+    if (!overlay() || overlay().hidden) document.getElementById('btn-prefs').click();
+    await sleep(250);
+    [...document.querySelectorAll('.prefs-section')].find((s) => s.textContent === 'Typography')?.click();
+    await sleep(200);
+    const row = [...document.querySelectorAll('.prefs-row')].find(
+      (r) => (r.querySelector('.prefs-label')?.textContent ?? '').replace('?', '').trim() === 'Preview line height',
+    );
+    const field = row?.querySelector('select');
+    if (!field) return null;
+    const previous = field.value;
+    field.value = ${JSON.stringify(name)};
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+    await sleep(300);
+    document.getElementById('btn-prefs').click();
+    await sleep(300);
+    const style = getComputedStyle(document.getElementById('preview'));
+    return { previous, ratio: parseFloat(style.lineHeight) / parseFloat(style.fontSize) };
+  })()`);
+}
+
+async function checkLeading(file, mode, name, expected) {
+  await invoke("plugin:event|emit", {
+    event: "open-files",
+    payload: [path.join(repo, "samples/scroll-sync", file)],
+  });
+  await wait(`document.title.includes(${JSON.stringify(file)})`);
+  await wait(`document.getElementById('preview').textContent.includes('syncprobe095')`);
+  await sleep(500);
+  await page.evaluate(installProbe);
+  const errors = [];
+  const ratios = [];
+  let missing = 0;
+  for (const direction of ["source", "preview"]) {
+    for (let i = 0; i < 10; i += 1) {
+      const word = `syncprobe${String(8 + i * 8).padStart(3, "0")}`;
+      await sleep(200);
+      if (direction === "source") await scrollSourceTo(word);
+      else if (!(await scrollPreviewTo(word, mode))) {
+        missing += 1;
+        continue;
+      }
+      const measured = await settle(word, mode);
+      if (!measured) {
+        missing += 1;
+        continue;
+      }
+      errors.push(measured.error);
+      ratios.push(measured.error / measured.height);
+    }
+  }
+  const p95 = percentile(errors, 0.95);
+  const maxLines = ratios.length ? Math.max(...ratios) : null;
+  console.log(
+    `  LEADING ${mode} ${name} (${expected}): ${JSON.stringify({ p95, max: errors.length ? Math.max(...errors) : null, maxLines, missing })}`,
+  );
+  check(
+    missing === 0 && p95 !== null && p95 <= 4,
+    `${mode} at ${name} preview line height: settled p95 within 4px`,
+    JSON.stringify({ count: `${errors.length}/20`, p95 }),
+  );
+  check(
+    maxLines !== null && maxLines <= 1,
+    `${mode} at ${name} preview line height: no probe beyond one visual line`,
+    String(maxLines),
+  );
+}
+
 const evidence = [];
 try {
   page = await Client.connect((await targets()).find((target) => target.type === "page"));
@@ -1071,6 +1146,37 @@ try {
 
     guest?.ws.close();
     guest = null;
+  }
+
+  // Preview line height belongs to the typography preset. Sync measures the
+  // live DOM, so Compact and Wide must pair as tightly as the default.
+  if (!baseline && !onlyModes.length) {
+    let original = null;
+    for (const [name, expected] of [
+      ["compact", 1.45],
+      ["wide", 1.8],
+    ]) {
+      const result = await setPreviewLeading(name);
+      original ??= result?.previous ?? null;
+      const measured = result?.ratio ?? null;
+      check(
+        measured !== null && Math.abs(measured - expected) < 0.02,
+        `Preview line height ${name} reaches the preview`,
+        String(measured),
+      );
+      for (const [file, mode] of [
+        ["prose.md", "markdown"],
+        ["prose.adoc", "asciidoc"],
+        ["prose.txt", "plaintext"],
+        ["prose.yaml", "yaml"],
+        ["prose.json", "json"],
+      ]) {
+        currentMode = mode;
+        await checkLeading(file, mode, name, expected);
+      }
+    }
+    // Leave the instance on the value it started with.
+    if (original) await setPreviewLeading(original);
   }
 
   const out = path.join(repo, "node_modules/.cache/mdraft-scroll");
