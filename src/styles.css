@@ -1480,56 +1480,57 @@ body.resizing iframe {
   overflow-wrap: anywhere;
 }
 
-/* YAML: a tree of what the file means. Keys in the UI face, values in the
-   code face, the type as a quiet badge; a YAML 1.1 hint is the one loud part. */
-.yaml-preview {
+/* YAML and JSON: a tree of what the file means (data-tree.ts). Keys in the UI
+   face, values in the code face, the type as a quiet badge; a hint about how
+   another reader differs is the one loud part. */
+.tree-preview {
   font-family: var(--font-ui);
   font-size: 0.92em;
   line-height: 1.55;
 }
-.yaml-document + .yaml-document {
+.tree-document + .tree-document {
   margin-top: 1.2em;
   padding-top: 0.8em;
   border-top: 1px solid var(--border);
 }
-.yaml-document-title {
+.tree-document-title {
   font-weight: var(--weight-strong);
   color: var(--muted);
   margin-bottom: 0.4em;
 }
-.yaml-children {
+.tree-children {
   margin-left: 0.55em;
   padding-left: 0.9em;
   border-left: 1px solid var(--border);
 }
-.yaml-row {
+.tree-row {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 0.25em 0.55em;
   padding: 0.05em 0;
 }
-summary.yaml-row {
+summary.tree-row {
   cursor: pointer;
   display: list-item;
 }
-summary.yaml-row > * + * {
+summary.tree-row > * + * {
   margin-left: 0.55em;
 }
-.yaml-key {
+.tree-key {
   font-weight: var(--weight-strong);
   color: var(--fg);
 }
-.yaml-key::after {
+.tree-key::after {
   content: ":";
   color: var(--muted);
 }
-.yaml-value {
+.tree-value {
   font-family: var(--font-code);
   color: var(--fg);
   overflow-wrap: anywhere;
 }
-.yaml-value.yaml-block {
+.tree-value.tree-block {
   display: block;
   flex-basis: 100%;
   white-space: pre-wrap;
@@ -1537,20 +1538,20 @@ summary.yaml-row > * + * {
   background: var(--code-bg);
   border-radius: 4px;
 }
-.yaml-value.yaml-null {
+.tree-value.tree-null {
   color: var(--muted);
   font-style: italic;
 }
-.yaml-anchor,
-.yaml-alias {
+.tree-anchor,
+.tree-alias {
   font-family: var(--font-code);
   color: var(--accent);
 }
-.yaml-alias[data-jump-line] {
+.tree-alias[data-jump-line] {
   cursor: pointer;
   text-decoration: underline dotted;
 }
-.yaml-badge {
+.tree-badge {
   font-size: 0.78em;
   padding: 0 0.45em;
   border-radius: 999px;
@@ -1558,12 +1559,12 @@ summary.yaml-row > * + * {
   color: var(--muted);
   white-space: nowrap;
 }
-.yaml-badge-hint {
+.tree-badge-hint {
   border-color: var(--compiled-warning, #b7791f);
   color: var(--compiled-warning, #b7791f);
   white-space: normal;
 }
-.yaml-problem {
+.tree-problem {
   display: flex;
   flex-wrap: wrap;
   gap: 0.2em 0.6em;
@@ -1573,14 +1574,18 @@ summary.yaml-row > * + * {
   background: var(--accent-soft);
   cursor: pointer;
 }
-.yaml-problem-warning {
+.tree-problem-warning {
   border-left-color: var(--compiled-warning, #b7791f);
 }
-.yaml-problem-where {
+.tree-problem-info {
+  border-left-color: var(--accent);
+  cursor: default;
+}
+.tree-problem-where {
   font-weight: var(--weight-strong);
 }
-.yaml-empty,
-.yaml-truncated {
+.tree-empty,
+.tree-truncated {
   color: var(--muted);
   font-style: italic;
 }

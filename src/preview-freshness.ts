@@ -51,7 +51,7 @@ export interface DocumentIdentity {
  * `previewSyncReady` for the opposite direction.
  */
 export function proseKey(
-  language: "markdown" | "asciidoc" | "plaintext" | "yaml",
+  language: "markdown" | "asciidoc" | "plaintext" | "yaml" | "json",
   doc: DocumentIdentity,
   source: string,
   options: {

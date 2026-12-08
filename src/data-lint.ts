@@ -1,22 +1,22 @@
-//! YAML parse errors and warnings as editor diagnostics.
+//! YAML and JSON parse problems as editor diagnostics.
 //!
-//! Loaded with the YAML grammar, never by the entry chunk. The diagnostics come
-//! from the same parse the preview tree uses (`yaml-view.ts`), so the gutter and
-//! the preview never disagree about what is wrong.
+//! Loaded with the grammar, never by the entry chunk. The diagnostics come from
+//! the same parse the preview tree uses (`yaml-view.ts`, `json-view.ts`), so the
+//! gutter and the preview never disagree about what is wrong.
 
 import { linter, lintGutter, type Diagnostic } from "@codemirror/lint";
 import type { Extension } from "@codemirror/state";
-import { yamlProblems } from "./yaml-view.ts";
+import type { DataProblem } from "./data-tree.ts";
 
 /** Parse after typing pauses, like the preview's debounce. */
 const LINT_DELAY_MS = 400;
 
-export function yamlLint(): Extension {
+export function dataLint(problems: (source: string) => DataProblem[], label: string): Extension {
   return [
     linter(
       (view): Diagnostic[] => {
         const length = view.state.doc.length;
-        return yamlProblems(view.state.doc.toString()).map((problem) => {
+        return problems(view.state.doc.toString()).map((problem) => {
           const from = Math.min(problem.from, length);
           // A zero-width error (an unexpected end of file) still needs a mark.
           const to = Math.min(Math.max(problem.to, from + 1), length);
@@ -25,7 +25,7 @@ export function yamlLint(): Extension {
             to: to > from ? to : from,
             severity: problem.severity,
             message: problem.message,
-            source: "YAML",
+            source: label,
           };
         });
       },

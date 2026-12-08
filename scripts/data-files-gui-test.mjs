@@ -1,9 +1,9 @@
-// Plain text and YAML in the running application.
+// Plain text, YAML and JSON in the running application.
 //
 //   node scripts/data-files-gui-test.mjs <port>
 //
 // The harness launches MDraft with samples/data-files/notes.txt; this suite
-// opens config.yaml itself. What it pins, per format:
+// opens config.yaml and catalog.json itself. What it pins, per format:
 //
 //   - notes.txt: the preview is the text as written (no list, heading or
 //     emphasis; line breaks and indentation kept), in blocks that carry
@@ -12,6 +12,8 @@
 //   - config.yaml: the tree types values, flags what YAML 1.1 reads
 //     differently, an alias click lands on its anchor, a syntax error reaches
 //     both the preview and the editor's lint gutter, and Format Document works.
+//   - catalog.json: the same tree for JSONC, with the comment summarised, the
+//     duplicate key warned, and Format Document.
 //
 // Edits stay in the buffer; nothing is saved, so the fixtures never change.
 
@@ -78,7 +80,7 @@ async function pressPreview(selector, key = null) {
     const key = ${JSON.stringify(key)};
     const target = key === null
       ? document.querySelector('#preview ${selector}')
-      : [...document.querySelectorAll('#preview .yaml-key')].find((k) => k.textContent === key);
+      : [...document.querySelectorAll('#preview .tree-key')].find((k) => k.textContent === key);
     if (!target) return null;
     const box = target.getBoundingClientRect();
     target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: box.left + 2, clientY: box.top + 2 }));
@@ -141,23 +143,23 @@ try {
   console.log("\n=== config.yaml ===");
   await openFile("config.yaml");
   check(
-    await waitFor(`!!document.querySelector('#preview .yaml-preview .yaml-row')`),
+    await waitFor(`!!document.querySelector('#preview .yaml-preview .tree-row')`),
     "the YAML tree renders",
   );
   const yaml = await evaluate(`(() => {
-    const rows = [...document.querySelectorAll('#preview .yaml-row')];
-    const row = (key) => rows.find((r) => r.querySelector(':scope > .yaml-key')?.textContent === key);
-    const badges = (key) => [...(row(key)?.querySelectorAll('.yaml-badge') ?? [])].map((b) => b.textContent);
+    const rows = [...document.querySelectorAll('#preview .tree-row')];
+    const row = (key) => rows.find((r) => r.querySelector(':scope > .tree-key')?.textContent === key);
+    const badges = (key) => [...(row(key)?.querySelectorAll('.tree-badge') ?? [])].map((b) => b.textContent);
     return {
       retries: badges('retries'),
       enabled: badges('enabled'),
       mode: badges('mode'),
       started: badges('started'),
       merge: badges('<<'),
-      block: row('description')?.querySelector('.yaml-block')?.textContent ?? null,
+      block: row('description')?.querySelector('.tree-block')?.textContent ?? null,
       alias: document.querySelector('#preview [data-jump-line]')?.dataset.jumpLine ?? null,
       anchored: document.querySelectorAll('#preview [data-line]').length,
-      problems: document.querySelectorAll('#preview .yaml-problem').length,
+      problems: document.querySelectorAll('#preview .tree-problem').length,
     };
   })()`);
   check(yaml.retries.includes("int"), "an integer is typed int", yaml.retries.join(", "));
@@ -204,7 +206,7 @@ try {
   const yamlOriginal = await editorText();
   await setText("key: [1, 2\nother: value\n");
   const yamlError = await waitFor(
-    `!!document.querySelector('#preview .yaml-problem-error')`,
+    `!!document.querySelector('#preview .tree-problem-error')`,
     8_000,
   );
   check(yamlError, "a syntax error is shown in the preview");
@@ -221,6 +223,77 @@ try {
   );
   check(yamlFormatted, "Format Document formats YAML", JSON.stringify(await editorText()));
   await setText(yamlOriginal);
+
+  // ---------------------------------------------------------------------------
+  console.log("\n=== catalog.json ===");
+  await openFile("catalog.json");
+  check(
+    await waitFor(`!!document.querySelector('#preview .json-preview .tree-row')`),
+    "the JSON tree renders",
+  );
+  const json = await evaluate(`(() => {
+    const rows = [...document.querySelectorAll('#preview .tree-row')];
+    const row = (key) => rows.find((r) => r.querySelector(':scope > .tree-key')?.textContent === key);
+    const badges = (key) => [...(row(key)?.querySelectorAll('.tree-badge') ?? [])].map((b) => b.textContent);
+    return {
+      root: document.querySelector('#preview .json-preview > .tree-document .tree-row .tree-badge')?.textContent ?? null,
+      items: badges('items'),
+      big: badges('big'),
+      notes: [...document.querySelectorAll('#preview .tree-problem-info')].map((p) => p.textContent),
+      warnings: [...document.querySelectorAll('#preview .tree-problem-warning')].map((p) => p.textContent),
+      errors: document.querySelectorAll('#preview .tree-problem-error').length,
+    };
+  })()`);
+  check(
+    /^object · 6$/.test(json.root ?? ""),
+    "the root is an object of six entries (the duplicate listed twice)",
+    json.root,
+  );
+  check(json.items.includes("array · 60"), "an array counts its items", json.items.join(", "));
+  check(
+    json.big.some((b) => /precision/.test(b)),
+    "a large integer warns about precision",
+    json.big.join(", "),
+  );
+  check(
+    json.notes.some((n) => /comment/i.test(n)),
+    "the JSONC comment is summarised as a note",
+    json.notes.join(" | "),
+  );
+  check(
+    json.warnings.some((w) => /Duplicate key "name"/.test(w)),
+    "the duplicate key is a warning",
+    json.warnings.join(" | "),
+  );
+  check(json.errors === 0, "JSONC is not an error");
+  const jsonRowLine = await pressPreview("", "version");
+  await sleep(200);
+  check(
+    jsonRowLine > 1 && (await caretLine()) === jsonRowLine,
+    "a click on a row lands on its line",
+    `row ${jsonRowLine}`,
+  );
+  check(await sourceScrollMovesPreview(), "scrolling the source scrolls the tree");
+
+  const jsonOriginal = await editorText();
+  await setText('{"a": 1,\n "b": }\n');
+  check(
+    await waitFor(`!!document.querySelector('#preview .tree-problem-error')`, 8_000),
+    "a syntax error is shown in the preview",
+  );
+  check(
+    await waitFor(`!!document.querySelector('.cm-lint-marker-error')`, 8_000),
+    "a syntax error reaches the editor's lint gutter",
+  );
+  await setText('{"a":1,"b":[1,2]}');
+  await sleep(300);
+  await menu("format.document");
+  const jsonFormatted = await waitFor(
+    `${VIEW}.state.doc.toString() === '{ "a": 1, "b": [1, 2] }\\n'`,
+    10_000,
+  );
+  check(jsonFormatted, "Format Document formats JSON", JSON.stringify(await editorText()));
+  await setText(jsonOriginal);
 } catch (error) {
   check(false, "the suite ran to the end", error instanceof Error ? error.message : String(error));
 } finally {

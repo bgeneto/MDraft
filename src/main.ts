@@ -7001,8 +7001,8 @@ async function doRender(force = false): Promise<void> {
     previewSyncReady = false;
     return;
   }
-  if (doc.language === "yaml") {
-    await renderYamlPreview(editor.getDoc(), token);
+  if (doc.language === "yaml" || doc.language === "json") {
+    await renderDataPreview(doc.language, editor.getDoc(), token);
     return;
   }
   if (api.isWebSource(doc.language)) {
@@ -7260,16 +7260,22 @@ async function doRender(force = false): Promise<void> {
 }
 
 /**
- * The YAML preview: a tree of what the file means (see `yaml-view.ts`).
+ * The YAML and JSON preview: a tree of what the file means (`data-tree.ts`,
+ * fed by `yaml-view.ts` or `json-view.ts`).
  *
- * The parser is a lazy chunk, loaded by the first YAML render. Rows carry
- * `data-line` like prose blocks, so scroll sync and click-to-source need no
- * YAML-specific code; there is no word map, because the tree is not the text.
+ * Each parser is a lazy chunk, loaded by the first render of its language. Rows
+ * carry `data-line` like prose blocks, so scroll sync and click-to-source need
+ * no format-specific code; there is no word map, because the tree is not the
+ * text.
  */
-async function renderYamlPreview(source: string, token: number): Promise<void> {
+async function renderDataPreview(
+  language: "yaml" | "json",
+  source: string,
+  token: number,
+): Promise<void> {
   previewPane.querySelector(":scope > .source-preview-warning")?.remove();
   previewPane.querySelector(":scope > .typst-viewbar")?.remove();
-  const key = proseKey("yaml", doc, source, {
+  const key = proseKey(language, doc, source, {
     baseDir: null,
     documentPath: null,
     math: false,
@@ -7280,7 +7286,10 @@ async function renderYamlPreview(source: string, token: number): Promise<void> {
     return;
   }
   armPending();
-  const { renderYamlInto } = await import("./yaml-view.ts");
+  const render =
+    language === "yaml"
+      ? (await import("./yaml-view.ts")).renderYamlInto
+      : (await import("./json-view.ts")).renderJsonInto;
   if (token !== renderToken) return;
   wordMap = null;
   clearPreviewWords();
@@ -7289,7 +7298,7 @@ async function renderYamlPreview(source: string, token: number): Promise<void> {
   domScrollIndex = new ScrollIndex([]);
   domScrollSource = source;
   syncedSource = null;
-  const result = renderYamlInto(preview, source);
+  const result = render(preview, source);
   previewLinesMapped = result.linesMapped;
   rebuildAnchors();
   if (pendingPreviewScroll === null) revealCursorInPreview();

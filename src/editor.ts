@@ -766,6 +766,17 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
   ];
 
   /** The tag closer, but only in the document types that pass HTML through. */
+  const dataLintFor = async (kind: DocumentLanguage): Promise<Extension[]> => {
+    if (kind !== "yaml" && kind !== "json") return [];
+    const [{ dataLint }, problems] = await Promise.all([
+      import("./data-lint.ts"),
+      kind === "yaml"
+        ? import("./yaml-view.ts").then((module) => module.yamlProblems)
+        : import("./json-view.ts").then((module) => module.jsonProblems),
+    ]);
+    return [dataLint(problems, kind === "yaml" ? "YAML" : "JSON")];
+  };
+
   const tagSupport = (kind: DocumentLanguage): Extension =>
     autoTags && (kind === "markdown" || kind === "asciidoc") ? autoCloseTag() : [];
 
@@ -1323,12 +1334,9 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
         if (description)
           void description
             .load()
-            // YAML's mistakes are silent, so its parse errors are diagnostics too.
-            .then(async (support) =>
-              install(
-                kind === "yaml" ? [support, (await import("./yaml-lint.ts")).yamlLint()] : support,
-              ),
-            )
+            // YAML's and JSON's mistakes are silent, so their parse problems
+            // are diagnostics too, from the parse the preview tree uses.
+            .then(async (support) => install([support, ...(await dataLintFor(kind))]))
             .catch((error) => {
               console.warn(`[editor] the ${name} grammar could not be loaded: ${error}`);
             });
