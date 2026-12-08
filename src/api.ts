@@ -1063,10 +1063,11 @@ export type DocumentLanguage =
   | "plaintext"
   | "javascript"
   | "css"
-  | "json";
+  | "json"
+  | "yaml";
 
 export const isWebSource = (language: DocumentLanguage): boolean =>
-  language === "javascript" || language === "css" || language === "json";
+  language === "javascript" || language === "css" || language === "json" || language === "yaml";
 
 /**
  * One project folder, listed without descending into it. Only the main file's

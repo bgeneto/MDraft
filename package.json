@@ -59,6 +59,7 @@
     "latex:format:unit": "node scripts/latex-format-unit.mjs",
     "web:format:unit": "node scripts/web-format-unit.mjs",
     "plaintext:unit": "node scripts/plaintext-preview-unit.mjs",
+    "yaml:unit": "node scripts/yaml-preview-unit.mjs",
     "audit": "node scripts/audit-document.mjs",
     "math": "node scripts/math-render-check.mjs",
     "syntax": "node scripts/syntax-theme-test.mjs",
@@ -95,6 +96,7 @@
     "p0:lifecycle": "node scripts/p0-lifecycle-test.mjs",
     "single:instance": "node scripts/single-instance-test.mjs",
     "preview:zoom": "node scripts/preview-zoom-test.mjs",
+    "data-files": "node scripts/data-files-gui-test.mjs",
     "preview:unit": "node scripts/preview-render-unit.mjs",
     "md-extensions:unit": "node scripts/markdown-extensions-unit.mjs",
     "preview:worker:unit": "node scripts/preview-worker-unit.mjs",
@@ -150,6 +152,7 @@
     "@codemirror/language": "6.13.1",
     "@codemirror/language-data": "6.5.2",
     "@codemirror/legacy-modes": "6.5.5",
+    "@codemirror/lint": "6.9.7",
     "@codemirror/search": "6.7.2",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.43.15",
@@ -169,7 +172,8 @@
     "parse5": "8.1.1",
     "pdfjs-dist": "6.4.299",
     "prettier": "3.10.0",
-    "tex-fmt": "0.5.7-npm.1"
+    "tex-fmt": "0.5.7-npm.1",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

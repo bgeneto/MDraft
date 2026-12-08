@@ -180,6 +180,12 @@ Plain text files (`.txt`, `.text`) open as plain text: the preview shows every
 line and space as written, without interpreting Markdown, and the Markdown
 formatting commands are disabled. Rename a file to `.md` to edit it as Markdown.
 
+YAML files (`.yaml`, `.yml`) open with syntax highlighting, folding, parse
+errors in the gutter and Format Document. Their preview is a tree of what the
+file means: each value with its YAML 1.2 type, anchors and aliases, errors with
+their line, and a hint wherever a YAML 1.1 reader would type a value
+differently (`no` as `false`, `0755` as octal).
+
 JavaScript (`.js`, `.mjs`, `.cjs`), CSS and JSON files can also be opened and
 edited with syntax highlighting. These source files do not have a live preview;
 open an HTML document to preview a page.

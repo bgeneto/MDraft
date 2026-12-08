@@ -103,6 +103,8 @@
     "samples/typst-reference.typ": "Typst reference behavior and syntax coverage",
     "samples/typst-tour.typ": "Typst document rendering and built-in reference behavior",
     "samples/word-sync.md": "Portuguese accented-word source/preview correspondence",
+    "samples/data-files/notes.txt": "Plain-text preview GUI layer: markup-looking lines, breaks and indentation shown as written",
+    "samples/data-files/config.yaml": "YAML structured-preview GUI layer: types, YAML 1.1 hints, anchor/alias/merge, block scalar",
     "samples/workspace-typst/chapters/one.typ": "Typst workspace-root include and Explorer regression fixture",
     "samples/workspace-typst/template.typ": "Typst workspace-root include and Explorer regression fixture",
     "samples/latex-on-demand/main.tex": "On-demand project manifest: an image named through a macro is fetched after the engine opens it",

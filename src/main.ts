@@ -7001,6 +7001,10 @@ async function doRender(force = false): Promise<void> {
     previewSyncReady = false;
     return;
   }
+  if (doc.language === "yaml") {
+    await renderYamlPreview(editor.getDoc(), token);
+    return;
+  }
   if (api.isWebSource(doc.language)) {
     clearPending();
     preview.replaceChildren();
@@ -7253,6 +7257,46 @@ async function doRender(force = false): Promise<void> {
   previewSyncReady = wantsMap;
   prosePerfMeasure("finish", finishStart, { language: "markdown", incrementalApplied });
   proseDelays.record("markdown", performance.now() - proseRenderStart);
+}
+
+/**
+ * The YAML preview: a tree of what the file means (see `yaml-view.ts`).
+ *
+ * The parser is a lazy chunk, loaded by the first YAML render. Rows carry
+ * `data-line` like prose blocks, so scroll sync and click-to-source need no
+ * YAML-specific code; there is no word map, because the tree is not the text.
+ */
+async function renderYamlPreview(source: string, token: number): Promise<void> {
+  previewPane.querySelector(":scope > .source-preview-warning")?.remove();
+  previewPane.querySelector(":scope > .typst-viewbar")?.remove();
+  const key = proseKey("yaml", doc, source, {
+    baseDir: null,
+    documentPath: null,
+    math: false,
+    mermaid: false,
+  });
+  if (key === committedKey && covers(previewOwner, probeOf(doc))) {
+    commitPreview(documentOwner(doc), key);
+    return;
+  }
+  armPending();
+  const { renderYamlInto } = await import("./yaml-view.ts");
+  if (token !== renderToken) return;
+  wordMap = null;
+  clearPreviewWords();
+  // Scroll sync only pairs panes whose DOM was drawn from the editor's text;
+  // a tree has no word index, so the block anchors alone lead.
+  domScrollIndex = new ScrollIndex([]);
+  domScrollSource = source;
+  syncedSource = null;
+  const result = renderYamlInto(preview, source);
+  previewLinesMapped = result.linesMapped;
+  rebuildAnchors();
+  if (pendingPreviewScroll === null) revealCursorInPreview();
+  else applyPendingPreviewScroll();
+  syncPreviewFromSource();
+  commitPreview(documentOwner(doc), key);
+  previewSyncReady = false;
 }
 
 /**
@@ -7710,6 +7754,7 @@ function documentFilters(
   const javascript = filter("JavaScript", "javascript");
   const css = filter("CSS", "css");
   const json = filter("JSON", "json");
+  const yaml = filter("YAML", "yaml");
   const all = { name: "All files", extensions: ["*"] };
   const alphabetical = [
     all,
@@ -7722,6 +7767,7 @@ function documentFilters(
     markdown,
     plaintext,
     typst,
+    yaml,
   ];
   const preferred = {
     markdown,
@@ -7733,6 +7779,7 @@ function documentFilters(
     javascript,
     css,
     json,
+    yaml,
   } satisfies Record<api.DocumentLanguage, { name: string; extensions: string[] }>;
   const first = preferred[language];
   const ordered = [first, ...alphabetical.filter((entry) => entry !== first)];
@@ -12825,9 +12872,13 @@ function installPaneSync(): void {
   preview.addEventListener("mousedown", (event) => {
     if (doc.language === "latex") latexGesture += 1;
     if (doc.language === "html") return;
-    const target = (event.target as HTMLElement).closest<HTMLElement>("[data-line]");
+    // A YAML alias jumps to its anchor's line. It is its own attribute, not
+    // `data-line`, so the alias row keeps its place in the scroll-sync order.
+    const target = (event.target as HTMLElement).closest<HTMLElement>(
+      "[data-jump-line], [data-line]",
+    );
     if (!target) return;
-    const line = Number(target.dataset.line);
+    const line = Number(target.dataset.jumpLine ?? target.dataset.line);
     if (!Number.isFinite(line)) return;
     suppressEditorScrollUntil = performance.now() + SYNC_SUPPRESS_MS;
     caretCameFromPreview = true;
@@ -14348,7 +14399,7 @@ async function resolveDocumentLanguage(spokenText: string): Promise<string> {
         ? "markdown"
         : (doc.language as Exclude<
             api.DocumentLanguage,
-            "javascript" | "css" | "json" | "plaintext"
+            "javascript" | "css" | "json" | "yaml" | "plaintext"
           >),
     spokenText,
     pinned: settings.spellcheckLanguage,
@@ -14955,6 +15006,7 @@ function recoveryLanguage(value: string): api.DocumentLanguage {
     case "javascript":
     case "css":
     case "json":
+    case "yaml":
       return value;
     default:
       return "markdown";

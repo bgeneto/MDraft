@@ -434,6 +434,14 @@ const SUITES = [
     script: "plaintext-preview-unit.mjs",
   },
   {
+    // The YAML tree: 1.2 types, 1.1 hints, aliases kept as references, caps,
+    // per-document errors with positions, and Prettier's YAML formatting.
+    id: "yaml-preview-unit",
+    title: "YAML preview (unit)",
+    kind: "node",
+    script: "yaml-preview-unit.mjs",
+  },
+  {
     // Track W / GAP-006 slice 1: Open Folder (picker stubbed at the IPC
     // transport), lazy keyboard tree, the filter box and type-ahead, open from
     // the tree, confinement, Close Folder. Read-only fixture; no LaTeX engine.
@@ -711,6 +719,16 @@ const SUITES = [
     // Edits are unsaved in a hidden `.test-automation` instance; the only
     // filesystem output is the ignored scroll evidence under node_modules.
     safeWithInstalledApp: true,
+  },
+  {
+    // Plain text and YAML: the as-written text preview, the structured tree,
+    // alias and row clicks, scroll sync, lint and Format Document.
+    // Edits stay in the buffer; the fixtures are never saved.
+    id: "data-files",
+    title: "Plain text and YAML previews",
+    kind: "cdp",
+    script: "data-files-gui-test.mjs",
+    doc: "samples/data-files/notes.txt",
   },
   {
     id: "p0-lifecycle",

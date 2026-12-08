@@ -1,5 +1,5 @@
-//! Whole-document formatting for Markdown, HTML, Typst, LaTeX, JavaScript, CSS
-//! and JSON.
+//! Whole-document formatting for Markdown, HTML, Typst, LaTeX, JavaScript, CSS,
+//! JSON and YAML.
 //!
 //! Every formatter is fetched on first use: Prettier's standalone build plus one
 //! language plugin, or Typstyle's WebAssembly module. Nothing here is imported by
@@ -46,6 +46,7 @@ let htmlPlugin: Promise<typeof import("prettier/plugins/html")> | null = null;
 let babelPlugin: Promise<typeof import("prettier/plugins/babel")> | null = null;
 let estreePlugin: Promise<typeof import("prettier/plugins/estree")> | null = null;
 let postcssPlugin: Promise<typeof import("prettier/plugins/postcss")> | null = null;
+let yamlPlugin: Promise<typeof import("prettier/plugins/yaml")> | null = null;
 
 type TypstyleModule = typeof import("@typstyle/typstyle-wasm-bundler/typstyle_wasm_bg.js");
 let typstyleModule: Promise<TypstyleModule> | null = null;
@@ -150,10 +151,14 @@ function loadTypstyle(): Promise<TypstyleModule> {
  * The Prettier plugins and parser for a source file. JavaScript and JSON share
  * one pair: Babel parses both, and the estree plugin holds both printers.
  */
-function webSourcePlugins(language: "javascript" | "css" | "json"): {
+function webSourcePlugins(language: WebSourceLanguage): {
   parser: string;
   plugins: Promise<unknown>[];
 } {
+  if (language === "yaml") {
+    // Prettier's YAML printer keeps comments and does not reflow prose.
+    return { parser: "yaml", plugins: [(yamlPlugin ??= import("prettier/plugins/yaml"))] };
+  }
   if (language === "css") {
     return { parser: "css", plugins: [(postcssPlugin ??= import("prettier/plugins/postcss"))] };
   }
@@ -168,10 +173,9 @@ function webSourcePlugins(language: "javascript" | "css" | "json"): {
   };
 }
 
-async function formatWebSource(
-  text: string,
-  language: "javascript" | "css" | "json",
-): Promise<string> {
+type WebSourceLanguage = "javascript" | "css" | "json" | "yaml";
+
+async function formatWebSource(text: string, language: WebSourceLanguage): Promise<string> {
   const { parser, plugins } = webSourcePlugins(language);
   const [prettier, ...loaded] = await Promise.all([loadPrettier(), ...plugins]);
   return prettier.format(text, { ...PRETTIER_OPTIONS, parser, plugins: loaded as Plugin[] });
@@ -302,7 +306,12 @@ export async function formatDocument(
     if (output === null) return null;
     return restore(output);
   }
-  if (language === "javascript" || language === "css" || language === "json") {
+  if (
+    language === "javascript" ||
+    language === "css" ||
+    language === "json" ||
+    language === "yaml"
+  ) {
     return formatWebSource(text, language);
   }
   return null;
