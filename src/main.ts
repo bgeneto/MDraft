@@ -95,6 +95,7 @@ import {
   handleImagePaste,
   hasImageDestination,
   imageOptions,
+  isImagePath,
   NO_FOLDER_KEPT,
   typstImageProblem,
   type ImageContext,
@@ -135,6 +136,7 @@ import {
   wrapStandaloneHtml,
 } from "./markdown";
 import { WIDGET_CSS } from "./widgets/dom.ts";
+import { PLAINTEXT_PRINT_CSS, renderPlaintextInto } from "./plaintext-preview.ts";
 import { cancelPreviewWorkers } from "./preview-worker-client";
 import {
   covers,
@@ -7070,7 +7072,8 @@ async function doRender(force = false): Promise<void> {
     return;
   }
 
-  const language = doc.language === "asciidoc" ? "asciidoc" : "markdown";
+  const language =
+    doc.language === "asciidoc" || doc.language === "plaintext" ? doc.language : "markdown";
   const scheduledAt = proseScheduledAt;
   proseScheduledAt = null;
   if (scheduledAt !== null) prosePerfMeasure("quietWait", scheduledAt, { language });
@@ -7114,6 +7117,27 @@ async function doRender(force = false): Promise<void> {
   clearProsePerf();
 
   const proseRenderStart = performance.now();
+  if (doc.language === "plaintext") {
+    // The file's own lines, unparsed: no worker, no diagrams, no incremental
+    // patch. The blocks carry the same anchors the other prose previews do.
+    const result = renderPlaintextInto(preview, source);
+    previewLinesMapped = result.linesMapped;
+    bindPreviewWords(source, undefined, result.blocks, wantsMap);
+    rebuildAnchors();
+    if (pendingPreviewScroll === null) revealCursorInPreview();
+    else applyPendingPreviewScroll();
+    updateActiveOutline();
+    syncPreviewFromSource();
+    commitPreview(documentOwner(doc), key);
+    proseMap = {
+      key,
+      fragments: undefined,
+      blocks: wantsMap ? result.blocks : undefined,
+      linesMapped: result.linesMapped,
+    };
+    previewSyncReady = wantsMap;
+    return;
+  }
   if (doc.language === "asciidoc") {
     const epoch = themeEpoch;
     const workerStart = prosePerfMark("workerRoundTrip:start");
@@ -7504,7 +7528,7 @@ async function pickProjectHeading(heading: ProjectHeading): Promise<void> {
  * language that grows a scanner cannot leave one surface behind.
  */
 function headingsForDocument(text: string, language: api.DocumentLanguage): sidebarPanel.Heading[] {
-  if (api.isWebSource(language)) return [];
+  if (api.isWebSource(language) || language === "plaintext") return [];
   switch (language) {
     case "typst":
       return sidebarPanel.extractTypstHeadings(text);
@@ -7682,17 +7706,30 @@ function documentFilters(
   const latex = filter("LaTeX", "latex");
   if (allFilesFirst) latex.extensions.push("sty", "cls");
   const asciidoc = filter("AsciiDoc", "asciidoc");
+  const plaintext = filter("Plain text", "plaintext");
   const javascript = filter("JavaScript", "javascript");
   const css = filter("CSS", "css");
   const json = filter("JSON", "json");
   const all = { name: "All files", extensions: ["*"] };
-  const alphabetical = [all, asciidoc, css, html, javascript, json, latex, markdown, typst];
+  const alphabetical = [
+    all,
+    asciidoc,
+    css,
+    html,
+    javascript,
+    json,
+    latex,
+    markdown,
+    plaintext,
+    typst,
+  ];
   const preferred = {
     markdown,
     typst,
     html,
     asciidoc,
     latex,
+    plaintext,
     javascript,
     css,
     json,
@@ -8898,6 +8935,11 @@ async function buildExportArticle(
       isDark: themeIsDark,
     });
     holder.innerHTML = result.html;
+  } else if (source.language === "plaintext") {
+    // Print shows the file as written, like the preview; the rule travels with
+    // the article because the app stylesheet does not.
+    renderPlaintextInto(holder, source.text);
+    css = PLAINTEXT_PRINT_CSS;
   } else if (source.language === "typst") {
     const rendered = await api.renderTypst(source.path, source.text, "document", source.imageRoot);
     holder.innerHTML = rendered.html ?? "";
@@ -13268,6 +13310,17 @@ function commandRefusedReason(_id: string): string | null {
   ) {
     return "This command is not available for source files.";
   }
+  // Plain text has no markup to insert or style; Print and Export are gated
+  // separately (Print prints the preview, Export has no plain-text reader).
+  if (
+    doc.language === "plaintext" &&
+    ((_id.startsWith("format.") && _id !== "format.document") ||
+      _id.startsWith("para.") ||
+      _id.startsWith("insert.") ||
+      _id.startsWith("export."))
+  ) {
+    return "This command is not available for plain text.";
+  }
   return null;
 }
 
@@ -13723,7 +13776,16 @@ async function installDragDrop(): Promise<void> {
   const win = getCurrentWindow();
   await win.onDragDropEvent(async (event) => {
     if (event.payload.type !== "drop" || event.payload.paths.length === 0) return;
-    // Images are imported; anything else is opened as a document.
+    // Images are imported; anything else is opened as a document. Plain text
+    // and source files have no image syntax, so an image is not inserted there.
+    if (api.isWebSource(doc.language) || doc.language === "plaintext") {
+      const images = event.payload.paths.filter(isImagePath);
+      if (images.length > 0) toast("Images cannot be inserted into this document type.");
+      for (const path of event.payload.paths.filter((path) => !isImagePath(path))) {
+        await openPath(path);
+      }
+      return;
+    }
     const remaining = await handleImageDrop(event.payload.paths, imageContext());
     for (const path of remaining) await openPath(path);
   });
@@ -14281,9 +14343,13 @@ function previewReadAloudText(fromStart: boolean): string {
 async function resolveDocumentLanguage(spokenText: string): Promise<string> {
   return resolveLanguage({
     source: textOf(doc).slice(0, 8_000),
-    markup: api.isWebSource(doc.language)
-      ? "markdown"
-      : (doc.language as Exclude<api.DocumentLanguage, "javascript" | "css" | "json">),
+    markup:
+      api.isWebSource(doc.language) || doc.language === "plaintext"
+        ? "markdown"
+        : (doc.language as Exclude<
+            api.DocumentLanguage,
+            "javascript" | "css" | "json" | "plaintext"
+          >),
     spokenText,
     pinned: settings.spellcheckLanguage,
     candidates: installedLanguages(),
@@ -14718,7 +14784,9 @@ function installPasteHandlers(): void {
   const handler = (event: ClipboardEvent) => {
     const plainPaste = plainPastePending;
     plainPastePending = false;
-    if (api.isWebSource(doc.language)) return;
+    // Source files and plain text take the clipboard's text as it is: there is
+    // no markup to convert rich content into.
+    if (api.isWebSource(doc.language) || doc.language === "plaintext") return;
     // A paste over the preview targets the block under the pointer: move the
     // caret there first so the content lands where the user aimed.
     const target = event.target as Node | null;
@@ -14883,6 +14951,7 @@ function recoveryLanguage(value: string): api.DocumentLanguage {
     case "html":
     case "asciidoc":
     case "latex":
+    case "plaintext":
     case "javascript":
     case "css":
     case "json":

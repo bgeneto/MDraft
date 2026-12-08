@@ -426,6 +426,14 @@ const SUITES = [
     script: "web-format-unit.mjs",
   },
   {
+    // `.txt` as plain text: nothing interpreted, every line and space kept,
+    // anchors tiling the file, and a capped block count on a large file.
+    id: "plaintext-preview-unit",
+    title: "Plain-text preview (unit)",
+    kind: "node",
+    script: "plaintext-preview-unit.mjs",
+  },
+  {
     // Track W / GAP-006 slice 1: Open Folder (picker stubbed at the IPC
     // transport), lazy keyboard tree, the filter box and type-ahead, open from
     // the tree, confinement, Close Folder. Read-only fixture; no LaTeX engine.

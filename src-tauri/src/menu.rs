@@ -152,7 +152,9 @@ fn is_pandoc_pdf(format: &ExportFormat) -> bool {
 /// LaTeX to Typst would change the layout, and the preview already holds the
 /// compiled PDF, so that row points at `Export › PDF` instead.
 fn export_enabled_for(format: &ExportFormat, language: &str) -> bool {
-    if matches!(language, "javascript" | "css" | "json") {
+    // Plain text has no pandoc reader that keeps it as written: the Markdown
+    // reader would re-interpret the very markup the plain-text preview avoids.
+    if matches!(language, "javascript" | "css" | "json" | "plaintext") {
         return false;
     }
     if is_pandoc_pdf(format) && language == "latex" {
@@ -582,6 +584,17 @@ fn enabled_for(state: &MenuState, id: &str) -> Option<bool> {
             || id.starts_with("insert.")
             || id.starts_with("export.")
             || id == "file.print")
+    {
+        return Some(false);
+    }
+    // Plain text has no markup to insert or style and no export reader; unlike
+    // a source file it keeps Print, which prints the preview's own lines.
+    if state.document_language == "plaintext"
+        && id != "format.document"
+        && (id.starts_with("format.")
+            || id.starts_with("para.")
+            || id.starts_with("insert.")
+            || id.starts_with("export."))
     {
         return Some(false);
     }
@@ -2089,6 +2102,27 @@ pub fn recent_menu<R: Runtime>(app: AppHandle<R>) -> Vec<RecentMenuItem> {
 mod tests {
     use super::*;
     use crate::settings::Settings;
+
+    #[test]
+    fn plaintext_disables_markup_and_export_but_keeps_print() {
+        let mut state = MenuState::from_settings(&Settings::default());
+        state.document_language = "plaintext".into();
+        state.can_format = false;
+        for id in [
+            "format.bold",
+            "format.document",
+            "para.h1",
+            "para.ul",
+            "insert.alerts",
+            "export.html",
+            "export.pdf",
+        ] {
+            assert_eq!(enabled_for(&state, id), Some(false), "plaintext: {id}");
+        }
+        for id in ["file.print", "file.save", "tools.spellcheck", "edit.find"] {
+            assert_eq!(enabled_for(&state, id), Some(true), "plaintext: {id}");
+        }
+    }
 
     #[test]
     fn web_source_disables_markup_and_preview_actions() {

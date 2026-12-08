@@ -1055,7 +1055,15 @@ export const installPandoc = () => invoke<PandocStatus>("install_pandoc");
 
 /** Which markup the buffer holds. */
 export type DocumentLanguage =
-  "markdown" | "typst" | "html" | "asciidoc" | "latex" | "javascript" | "css" | "json";
+  | "markdown"
+  | "typst"
+  | "html"
+  | "asciidoc"
+  | "latex"
+  | "plaintext"
+  | "javascript"
+  | "css"
+  | "json";
 
 export const isWebSource = (language: DocumentLanguage): boolean =>
   language === "javascript" || language === "css" || language === "json";

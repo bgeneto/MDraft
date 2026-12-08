@@ -259,9 +259,12 @@ async function formatWithPrettier(text: string, language: "markdown" | "html"): 
   return formatted;
 }
 
-/** Whether `language` has a formatter. AsciiDoc is deliberately excluded. */
+/**
+ * Whether `language` has a formatter. AsciiDoc is deliberately excluded, and
+ * plain text has no structure to format.
+ */
 export function hasFormatter(language: DocumentLanguage): boolean {
-  return language !== "asciidoc";
+  return language !== "asciidoc" && language !== "plaintext";
 }
 
 /**

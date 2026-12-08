@@ -93,6 +93,7 @@ export const CANONICAL_EXTENSION: Record<DocumentLanguage, string> = {
   html: "html",
   asciidoc: "adoc",
   latex: "tex",
+  plaintext: "txt",
   javascript: "js",
   css: "css",
   json: "json",
@@ -108,11 +109,13 @@ export const CANONICAL_EXTENSION: Record<DocumentLanguage, string> = {
  * a name the classifier recognises cannot drift apart.
  */
 export const LANGUAGE_EXTENSIONS: Record<DocumentLanguage, readonly string[]> = {
-  markdown: [CANONICAL_EXTENSION.markdown, "markdown", "mdown", "mkd", "txt"],
+  markdown: [CANONICAL_EXTENSION.markdown, "markdown", "mdown", "mkd"],
   typst: [CANONICAL_EXTENSION.typst],
   html: [CANONICAL_EXTENSION.html, "htm"],
   asciidoc: [CANONICAL_EXTENSION.asciidoc, "asciidoc"],
   latex: [CANONICAL_EXTENSION.latex],
+  // A `.txt` makes no promise of markup: it is shown as written, not as Markdown.
+  plaintext: [CANONICAL_EXTENSION.plaintext, "text"],
   javascript: ["js", "mjs", "cjs"],
   css: ["css"],
   json: ["json"],
@@ -218,13 +221,11 @@ export const LANGUAGE_LABEL: Record<DocumentLanguage, string> = {
   html: "HTML",
   asciidoc: "AsciiDoc",
   latex: "LaTeX",
+  plaintext: "Plain Text",
   javascript: "JavaScript",
   css: "CSS",
   json: "JSON",
 };
-
-/** `.txt` is opened as Markdown, but the reader chose a plain-text file. */
-const PLAIN_TEXT_LABEL = "Plain Text";
 
 export interface DocumentTypeInput {
   path: string | null;
@@ -272,13 +273,6 @@ export function documentType(input: DocumentTypeInput): DocumentType {
         detail: `No extension — edited as ${parsedAs}`,
       };
     }
-    if (extension === "txt") {
-      return {
-        label: PLAIN_TEXT_LABEL,
-        origin: "extension",
-        detail: `Plain text (.txt) — edited and previewed as ${parsedAs}`,
-      };
-    }
     if (input.language === "markdown" && !LANGUAGE_EXTENSIONS.markdown.includes(extension)) {
       return {
         label: parsedAs,
@@ -308,7 +302,7 @@ export function documentType(input: DocumentTypeInput): DocumentType {
             `The editor reads it as ${parsedAs} until it is saved as .${extension}`,
     };
   }
-  const label = extension === "txt" ? PLAIN_TEXT_LABEL : parsedAs;
+  const label = LANGUAGE_LABEL[languageForExtension(extension)];
   return {
     label,
     origin: "default",
