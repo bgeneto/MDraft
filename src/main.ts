@@ -11927,6 +11927,24 @@ function sourceLineStarts(anchors: readonly { from: number }[]): boolean[] {
   );
 }
 
+/**
+ * Row representatives for the DOM previews: a line's first word, and in the
+ * YAML/JSON tree also a value's first word. The editor can wrap a deep JSON
+ * line right after its key (`"note":` alone on a row) while the tree keeps key
+ * and value on one row; the value's first word is where both panes agree the
+ * value starts, so the row holding it must not be represented by a later word,
+ * which the tree has already wrapped onto its next row.
+ */
+function domRowStarts(anchors: readonly ScrollTextAnchor[]): boolean[] {
+  return sourceLineStarts(anchors).map(
+    (start, i) =>
+      start ||
+      (i > 0 &&
+        anchors[i - 1].node !== anchors[i].node &&
+        anchors[i].node.parentElement?.classList.contains("tree-value") === true),
+  );
+}
+
 function alignDomTextScroll(direction: SyncPane, refined = false): boolean {
   if (compiledUi.logsOpen) return true;
   if (syncDragging || !wordMap || wordMap.source !== editor.getDoc()) return false;
@@ -11941,7 +11959,7 @@ function alignDomTextScroll(direction: SyncPane, refined = false): boolean {
   ).region;
   const pairs: ScrollPair[] = [];
   let estimated = false;
-  const starts = sourceLineStarts(near);
+  const starts = domRowStarts(near);
   for (const [i, anchor] of near.entries()) {
     if (anchor.region !== region || !anchor.node.isConnected) continue;
     const source = editor.scrollPoint(anchor.from);
