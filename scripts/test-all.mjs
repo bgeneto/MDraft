@@ -418,6 +418,14 @@ const SUITES = [
     script: "latex-format-unit.mjs",
   },
   {
+    // Prettier as the JavaScript, CSS and JSON formatter: formatted, idempotent,
+    // JSON comments kept, and a syntax error rejected instead of applied.
+    id: "web-format-unit",
+    title: "JavaScript/CSS/JSON formatting (unit)",
+    kind: "node",
+    script: "web-format-unit.mjs",
+  },
+  {
     // Track W / GAP-006 slice 1: Open Folder (picker stubbed at the IPC
     // transport), lazy keyboard tree, the filter box and type-ahead, open from
     // the tree, confinement, Close Folder. Read-only fixture; no LaTeX engine.
