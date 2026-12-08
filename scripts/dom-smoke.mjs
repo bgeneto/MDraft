@@ -1212,10 +1212,11 @@ const previewLeading = await evaluate(`(async () => {
   choose('System');
   await sleep(350);
   const remembered = select()?.value ?? '';
-  const defaults = [...document.querySelectorAll('.prefs-row button')].find((b) => /Reset/.test(b.textContent));
-  defaults?.click();
+  // The first click arms the reset and the panel redraws, so find the button again.
+  const defaults = () => [...document.querySelectorAll('.prefs-row button')].find((b) => /reset/i.test(b.textContent));
+  defaults()?.click();
   await sleep(100);
-  defaults?.click();
+  defaults()?.click();
   await sleep(350);
   return JSON.stringify({
     found: true, groups, options, initial, initialRatio, wideRatio, wideStored, adjusted,
