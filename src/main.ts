@@ -7293,6 +7293,11 @@ async function renderDataPreview(
   if (token !== renderToken) return;
   wordMap = null;
   clearPreviewWords();
+  // Scroll sync only pairs panes whose DOM was drawn from the editor's text;
+  // a tree has no word index, so the block anchors alone lead.
+  domScrollIndex = new ScrollIndex([]);
+  domScrollSource = source;
+  syncedSource = null;
   const result = render(preview, source);
   previewLinesMapped = result.linesMapped;
   rebuildAnchors();

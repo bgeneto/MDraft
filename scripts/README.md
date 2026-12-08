@@ -188,6 +188,7 @@ here with its public purpose and, for owner sessions, to the private catalog.
 | `npm run p0:lifecycle` | `node scripts/p0-lifecycle-test.mjs` |
 | `npm run single:instance` | `node scripts/single-instance-test.mjs` |
 | `npm run preview:zoom` | `node scripts/preview-zoom-test.mjs` |
+| `npm run data-files` | `node scripts/data-files-gui-test.mjs` — harness layer `data-files`: plain text, YAML and JSON previews in the running app (as-written text, structured tree, clicks to source, scroll sync, lint, Format Document) on `samples/data-files/notes.txt` and `config.yaml` and `catalog.json`; edits are never saved. |
 | `npm run preview:unit` | `node scripts/preview-render-unit.mjs` |
 | `npm run md-extensions:unit` | `node scripts/markdown-extensions-unit.mjs` — footnotes, highlight/subscript/superscript and ```` ```math ```` fences in the preview pipeline, including incremental re-renders of `samples/markdown-extensions.md`. |
 | `npm run preview:worker:unit` | `node scripts/preview-worker-unit.mjs` |

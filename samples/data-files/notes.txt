@@ -1,0 +1,130 @@
+Plain text notes
+================
+
+- not a list item, just a dash
+* not emphasis either
+# not a heading
+
+Line one of a poem
+line two keeps its break
+  line three keeps its indent
+
+Paragraph 1: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 2: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 3: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 4: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 5: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 6: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 7: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 8: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 9: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 10: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 11: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 12: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 13: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 14: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 15: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 16: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 17: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 18: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 19: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 20: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 21: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 22: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 23: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 24: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 25: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 26: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 27: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 28: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 29: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 30: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 31: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 32: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 33: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 34: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 35: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 36: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 37: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 38: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 39: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
+
+Paragraph 40: a synthetic line of plain text so the preview has room to scroll.
+It keeps its second line exactly as written.
