@@ -721,6 +721,16 @@ const SUITES = [
     safeWithInstalledApp: true,
   },
   {
+    // Plain text and YAML: the as-written text preview, the structured tree,
+    // alias and row clicks, scroll sync, lint and Format Document.
+    // Edits stay in the buffer; the fixtures are never saved.
+    id: "data-files",
+    title: "Plain text and YAML previews",
+    kind: "cdp",
+    script: "data-files-gui-test.mjs",
+    doc: "samples/data-files/notes.txt",
+  },
+  {
     id: "p0-lifecycle",
     title: "P0 document lifecycle",
     kind: "cdp",
