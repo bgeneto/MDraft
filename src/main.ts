@@ -3758,6 +3758,7 @@ function inLatexProblemProject(path: string | null): boolean {
 
 let latexPartial: {
   pdf: Uint8Array;
+  bundled?: boolean;
   token: number;
   activeId: string;
   rootPath: string;
@@ -3804,7 +3805,7 @@ async function latexFailure(
   root: { path: string; directory: string } | null = null,
   files: readonly string[] = [],
   attempt?: Omit<LatexPreview, "result">,
-  build?: { engine: string; elapsedMs: number },
+  build?: { engine: string; elapsedMs: number; bundled?: boolean },
 ): Promise<void> {
   // Whatever stays on screen — the last good PDF, a partial one or a note — no
   // longer vouches for the inputs; the next render must build.
@@ -3853,6 +3854,7 @@ async function latexFailure(
     // Save PDF offers, without a second rendering over the frame.
     latexPartial = {
       pdf: partial.slice(),
+      bundled: build?.bundled,
       token,
       activeId,
       revision,
@@ -3891,6 +3893,7 @@ async function latexFailure(
       commitPdfHost(host, view, token);
       latexPartial = {
         pdf: partial.slice(),
+        bundled: build?.bundled,
         token,
         activeId,
         revision,
@@ -4206,6 +4209,7 @@ async function latexSavePdf(): Promise<void> {
     const value = latexPartial;
     await saveCompiledPdf({
       data: bytesToBase64(value.pdf),
+      markLatexCreator: value.bundled,
       token: value.token,
       sessionId: value.activeId,
       revision: value.revision,
@@ -4224,6 +4228,7 @@ async function latexSavePdf(): Promise<void> {
   const root = sessions.byId(value.rootId);
   await saveCompiledPdf({
     data: bytesToBase64(value.result.pdf),
+    markLatexCreator: value.result.bundled,
     token: value.token,
     sessionId: doc.id,
     revision: doc.revision,
@@ -5539,6 +5544,7 @@ async function texpressoExportPdf(
       {
         engine: ENGINE_LABELS[build.engineChoice?.engine ?? "xelatex"],
         elapsedMs: performance.now() - started,
+        bundled: true,
       },
     );
     texpressoSettleWait(session);
@@ -5546,6 +5552,7 @@ async function texpressoExportPdf(
   }
   const result: LatexResult = {
     pdf: reply.pdf,
+    bundled: true,
     sources: nativeSources(snapshot),
     files: new Set([...snapshot.files.map((file) => file.path), ...session.projectFetched]),
     mainFile: snapshot.mainFile,
@@ -9294,6 +9301,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 async function saveCompiledPdf(options: {
   /** The PDF bytes, base64 as the command expects them. */
   data: string;
+  markLatexCreator?: boolean;
   /** The render token the bytes belong to. */
   token: number;
   /** The session whose document was compiled; may differ from the active tab. */
@@ -9334,14 +9342,19 @@ async function saveCompiledPdf(options: {
     return false;
   }
   try {
-    await api.saveCompiledPdf(chosen, options.data);
+    const metadataWarning = await api.saveCompiledPdf(
+      chosen,
+      options.data,
+      options.markLatexCreator,
+    );
     toast(`Saved ${basename(chosen)}`);
     // The preview's PDF button and File › Export › PDF both write the compiled
     // PDF, and readers expect the global after-export options (open the file,
     // reveal its folder) from either; they run on success only.
     const after = await api.runAfterExport(chosen);
-    if (after.afterErrors.length > 0) {
-      await message(after.afterErrors.join("\n\n"), {
+    const warnings = metadataWarning ? [metadataWarning, ...after.afterErrors] : after.afterErrors;
+    if (warnings.length > 0) {
+      await message(warnings.join("\n\n"), {
         title: "Saved, with a problem",
         kind: "warning",
       });
@@ -9356,7 +9369,7 @@ async function saveCompiledPdf(options: {
 /**
  * Save the LaTeX preview's compiled PDF, from File › Export › PDF.
  *
- * The same bytes, root and freshness rule as the preview's own Save PDF button:
+ * The same compiled result, root and freshness rule as the preview's Save PDF button:
  * the file is named after the project root even when a chapter is the active
  * tab, and the whole compile snapshot is checked again after the dialog closes,
  * because a compile can finish or a tab can switch while the reader is choosing
@@ -9371,6 +9384,7 @@ async function exportCompiledLatexPdf(): Promise<void> {
   const root = sessions.byId(value.rootId);
   await saveCompiledPdf({
     data: bytesToBase64(value.result.pdf),
+    markLatexCreator: value.result.bundled,
     token: value.token,
     sessionId: doc.id,
     revision: doc.revision,
@@ -9386,8 +9400,9 @@ async function exportCompiledLatexPdf(): Promise<void> {
  * Export PDF.
  *
  * For Typst and LaTeX this writes the PDF their own compiler produced — the same
- * bytes the preview is drawing — because a second, differently-laid-out PDF
- * behind the same document would contradict what the reader sees. Every other
+ * pages the preview is drawing — because a second, differently-laid-out PDF
+ * behind the same document would contradict what the reader sees. The bundled
+ * LaTeX save adds the application name to the metadata. Every other
  * language keeps the native print surface, which is the article the preview
  * builds. A missing or stale PDF is refused with a reason: a multi-second engine
  * run behind a menu item is indistinguishable from a hang.

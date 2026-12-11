@@ -9,6 +9,8 @@ import type { PdfSourceFile } from "./pdf-page-map";
 
 export interface LatexResult {
   pdf: Uint8Array;
+  /** The PDF came from the bundled preview rather than an installed TeX distribution. */
+  bundled?: boolean;
   sources: PdfSourceFile[];
   files: ReadonlySet<string>;
   mainFile: string;
