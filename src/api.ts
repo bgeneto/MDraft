@@ -1442,9 +1442,11 @@ export const latexNativeCancel = (job: string) => invoke<void>("latex_native_can
  * Shared by Typst's Pages view and a LaTeX project: both hand over the bytes
  * their engine emitted, so the command is named for what it does rather than for
  * the engine that happened to make them.
+ * Bundled LaTeX saves request Creator attribution. If it fails, the original
+ * PDF is saved and the command returns a warning.
  */
-export const saveCompiledPdf = (outputPath: string, data: string) =>
-  invoke<void>("save_compiled_pdf", { outputPath, data });
+export const saveCompiledPdf = (outputPath: string, data: string, markLatexCreator?: boolean) =>
+  invoke<string | null>("save_compiled_pdf", { outputPath, data, markLatexCreator });
 /**
  * Write the compiled PDF to a temporary file and open it to be printed.
  *

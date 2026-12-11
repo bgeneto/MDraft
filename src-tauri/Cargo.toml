@@ -109,6 +109,8 @@ sha2 = "0.11"
 # dependency: libfontconfig is already present wherever GTK runs, and fontique
 # falls back to an empty collection if it cannot be loaded.
 fontique = { version = "0.12", features = ["fontconfig-dlopen"] }
+lopdf = { version = "0.48.0", default-features = false }
+roxmltree = "0.21.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Pandoc's Linux archive is a .tar.gz; backups also use the common ZIP crate.

@@ -25,6 +25,8 @@ use tauri::{
 
 use crate::text_encoding;
 
+mod pdf_metadata;
+
 pub const SCHEME: &str = "mdraft-tex";
 /// What one snapshot carries to the compiler up front: files up to `MAX_FILE`
 /// each, `MAX_FILES` of them and `MAX_PROJECT` bytes in all. A budget, not a
@@ -1733,7 +1735,11 @@ pub async fn latex_project_snapshot(
 /// than a re-rendered article. The name says what it does, not which engine made
 /// the bytes.
 #[tauri::command]
-pub async fn save_compiled_pdf(output_path: String, data: String) -> Result<(), String> {
+pub async fn save_compiled_pdf(
+    output_path: String,
+    data: String,
+    mark_latex_creator: Option<bool>,
+) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if data.len() > MAX_PROJECT * 2 {
             return Err("The PDF is too large to export.".into());
@@ -1749,10 +1755,22 @@ pub async fn save_compiled_pdf(output_path: String, data: String) -> Result<(), 
         {
             return Err("Choose a .pdf output file.".into());
         }
+        let marked = if mark_latex_creator == Some(true) {
+            pdf_metadata::mark_creator(&bytes)
+        } else {
+            Ok(None)
+        };
+        let output = marked
+            .as_ref()
+            .ok()
+            .and_then(Option::as_deref)
+            .unwrap_or(&bytes);
         crate::print::write_pdf_atomically(&target, |pending| {
-            fs::write(pending, &bytes).map_err(|error| error.to_string())
+            fs::write(pending, output).map_err(|error| error.to_string())
         })?;
-        Ok(())
+        Ok(marked.err().map(|reason| {
+            format!("Saved the original PDF. Its Creator metadata could not be updated: {reason}")
+        }))
     })
     .await
     .map_err(|error| error.to_string())?

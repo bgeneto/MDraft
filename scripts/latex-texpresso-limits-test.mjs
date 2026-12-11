@@ -29,11 +29,13 @@
 //   6. a document that fails before its first page ends the wait and shows the
 //      source error in Logs, whether XeLaTeX stops or LuaLaTeX finishes with
 //      errors and zero pages.
+//   7. the PDF button and export menu save both engines' PDFs with MDraft in
+//      Creator and the converter's name in Producer.
 
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openPage, sleep } from "./cdp-page.mjs";
+import { emitMenu, openPage, sleep } from "./cdp-page.mjs";
 
 const port = process.argv[2] ?? "9222";
 
@@ -103,6 +105,42 @@ const saveEnabled = () =>
   evaluate(`document.querySelector(".compiled-save-pdf")?.disabled === false`);
 const compile = () =>
   evaluate(`document.querySelector(".compiled-toolbar .compiled-compile")?.click()`);
+
+async function exportedMetadata(output, useMenu) {
+  await evaluate(`(() => {
+    const original = window.fetch;
+    window.fetch = function(input, options) {
+      const url = new URL(typeof input === "string" ? input : input.url, location.href);
+      if (url.hostname === "ipc.localhost" && decodeURIComponent(url.pathname) === "/plugin:dialog|save") {
+        window.fetch = original;
+        return Promise.resolve(new Response(JSON.stringify(${JSON.stringify(output)}), {
+          headers: { "Content-Type": "application/json", "Tauri-Response": "ok" },
+        }));
+      }
+      return original.call(window, input, options);
+    };
+  })()`);
+  if (useMenu) await emitMenu(page, "export.pdf");
+  else await evaluate('document.querySelector(".compiled-save-pdf")?.click()');
+  const deadline = Date.now() + 10000;
+  while (!existsSync(output)) {
+    if (Date.now() >= deadline) throw new Error("The PDF was not saved");
+    await sleep(150);
+  }
+  const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const task = getDocument({ data: new Uint8Array(readFileSync(output)), verbosity: 0 });
+  try {
+    const pdf = await task.promise;
+    const { info, metadata } = await pdf.getMetadata();
+    return {
+      creator: info.Creator,
+      producer: info.Producer,
+      xmp: metadata?.get("xmp:creatortool"),
+    };
+  } finally {
+    await task.destroy();
+  }
+}
 
 async function enableAndCompile() {
   await evaluate(`(async () => {
@@ -243,6 +281,13 @@ try {
     await evaluate(`String(document.querySelectorAll("#preview .typst-page").length)`),
   );
   check(await saveEnabled(), "Save PDF stays available for the partial PDF");
+  const partialPath = join(mkdtempSync(join(tmpdir(), "mdraft-tex-partial-")), "partial.pdf");
+  const partialMetadata = await exportedMetadata(partialPath, false);
+  check(
+    /^(?:MDraft|.+ \(MDraft\))$/.test(partialMetadata.creator ?? ""),
+    "the partial PDF keeps bundled Creator attribution",
+    JSON.stringify(partialMetadata),
+  );
   check(
     !(await menuEnabled("export.pdf")) && !(await menuEnabled("file.print")),
     "Export › PDF and Print are off for a partial PDF",
@@ -459,6 +504,47 @@ try {
       [await toolbar(), ...(await logRows()).slice(0, 2)].join(" · "),
     );
     check(!(await saveEnabled()), engine + " leaves Save PDF disabled without a page");
+  }
+
+  console.log("=== Creator in bundled LaTeX PDF exports ===");
+  const exportDir = mkdtempSync(join(tmpdir(), "mdraft-tex-pdf-metadata-"));
+  for (const [engine, program] of [
+    ["XeLaTeX", "xelatex"],
+    ["LuaLaTeX", "lualatex"],
+  ]) {
+    const name = program + "-metadata.tex";
+    const source = join(exportDir, name);
+    writeFileSync(
+      source,
+      "% !TeX program = " +
+        program +
+        "\n\\documentclass{article}\n" +
+        "\\begin{document}PDF metadata control.\\end{document}\n",
+    );
+    await invoke("plugin:event|emit", { event: "open-files", payload: [source] });
+    const ready = await waitFor(
+      `document.title.includes(${JSON.stringify(name)})
+        && document.getElementById("status-latex-engine")?.textContent === ${JSON.stringify(engine)}
+        && document.querySelector("#preview")?.dataset.latexCurrent
+        && document.querySelector(".compiled-save-pdf")?.disabled === false`,
+      45_000,
+      engine + " compiles the metadata fixture",
+    );
+    check(ready, engine + " compiles the metadata fixture", await toolbar());
+    if (!ready) continue;
+    for (const useMenu of [false, true]) {
+      const route = useMenu ? "Export PDF menu" : "Save PDF button";
+      const output = join(exportDir, program + (useMenu ? "-menu.pdf" : "-button.pdf"));
+      const data = await exportedMetadata(output, useMenu);
+      check(
+        /^(?:MDraft|.+ \(MDraft\))$/.test(data.creator ?? "") &&
+          data.creator.match(/MDraft/g)?.length === 1 &&
+          /^xdvipdfmx\b/.test(data.producer ?? "") &&
+          (data.xmp == null || data.xmp === data.creator),
+        engine + " " + route + " keeps Producer and attributes Creator",
+        JSON.stringify(data),
+      );
+    }
   }
 } finally {
   if (edited) await undoEdit().catch(() => {});
