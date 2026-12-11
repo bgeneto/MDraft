@@ -5492,8 +5492,12 @@ async function texpressoExportPdf(
   );
   if (!reply) {
     latexInFlight = false;
-    setLatexStatus("PDF could not be produced.");
-    toast("The preview could not produce a PDF. Compile again to retry.", 6200);
+    if (texpressoDiagnostics(session, build.root.directory).some((p) => p.severity === "error")) {
+      setLatexStatus("Compilation failed. Open Logs for details.");
+    } else {
+      setLatexStatus("PDF could not be produced.");
+      toast("The preview could not produce a PDF. Compile again to retry.", 6200);
+    }
     syncMenuState(false);
     texpressoSettleWait(session);
     return;

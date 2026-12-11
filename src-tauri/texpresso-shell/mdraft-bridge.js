@@ -444,6 +444,33 @@ import { createFiles, LIBRARY_INDEX, PROJECT_INDEX } from "./mdraft-files.js";
   // and refuses a second run with "Engine is already running": that answer
   // queues the request instead of losing it.
   let compileToken = 0;
+  const engineStatus = document.getElementById("status");
+  let verdictRevision = 0;
+  const verdictChanges = new MutationObserver((records) => {
+    verdictRevision += records.length;
+  });
+  if (engineStatus) verdictChanges.observe(engineStatus, { attributeFilter: ["title"] });
+  const verdictStamp = () => (verdictRevision += verdictChanges.takeRecords().length);
+
+  // A stopped run can have nothing to paint. Wait for the engine's verdict of
+  // this revision so the last edit's errors don't finish the next build.
+  const finishStoppedCompile = (previousVerdict) => {
+    if (
+      verdictStamp() === previousVerdict ||
+      !engineStatus?.classList.contains("error") ||
+      !engineStatus.title.startsWith("Stopped after ") ||
+      !engineStatus.title.endsWith("; waiting for an edit") ||
+      document.querySelector("#pages .page") ||
+      !problems().some((problem) => problem.severity === "error")
+    ) {
+      return false;
+    }
+    step("compile stopped with errors before producing a page");
+    painted(true);
+    return true;
+  };
+
+  const PAINT_TIMEOUT_MS = 300_000;
   /**
    * Typeset now and report the paint once the pages are really there.
    *
@@ -451,15 +478,16 @@ import { createFiles, LIBRARY_INDEX, PROJECT_INDEX } from "./mdraft-files.js";
    * than waiting, and the worker's own `done` is not delivered to a listener
    * attached from outside the bundle in every run, so the paint is judged from
    * what the reader would see: the page canvases of `#pages`, stable for a
-   * moment. A compile that draws nothing still reports, after its budget.
+   * moment. A stopped run publishes its diagnostics even if it draws nothing.
    */
-  const requestCompile = () => {
+  const requestCompile = (previousVerdict = verdictStamp()) => {
     if (!api()?.compile) {
       step("compile unavailable");
       return;
     }
     step("compile asked");
     const token = ++compileToken;
+    const deadline = performance.now() + PAINT_TIMEOUT_MS;
     let tries = 0;
     // Animation frames stop while the host is not drawing this frame (hidden
     // behind another view). Such a frame never creates its page canvases, so a
@@ -497,6 +525,16 @@ import { createFiles, LIBRARY_INDEX, PROJECT_INDEX } from "./mdraft-files.js";
           awaitStable(token, started);
           return;
         }
+        if (finishStoppedCompile(previousVerdict)) {
+          watching = false;
+          return;
+        }
+        if (performance.now() >= deadline) {
+          watching = false;
+          step("paint timeout");
+          painted(true);
+          return;
+        }
         if (performance.now() - started > 4000) {
           // Asking again restarts an accepted run, so an undrawn frame waits
           // for frames instead of spending a try.
@@ -507,14 +545,8 @@ import { createFiles, LIBRARY_INDEX, PROJECT_INDEX } from "./mdraft-files.js";
           }
           // The first run on a fresh profile rebuilds the engine's font cache
           // from the bundle; that is minutes, not milliseconds, so the budget
-          // is generous and the host's own watchdog is the outer bound.
-          if (tries < 75) {
-            attempt();
-            return;
-          }
-          watching = false;
-          step("paint timeout");
-          painted(true);
+          // is generous, even when the frame is hidden.
+          attempt();
           return;
         }
         setTimeout(watch, 100);
@@ -523,7 +555,6 @@ import { createFiles, LIBRARY_INDEX, PROJECT_INDEX } from "./mdraft-files.js";
     };
     attempt();
   };
-  const scheduleCompile = () => requestCompile();
   /**
    * The first run after a project sync waits for the app to draw something.
    *
@@ -534,22 +565,24 @@ import { createFiles, LIBRARY_INDEX, PROJECT_INDEX } from "./mdraft-files.js";
    * that the engine's loop is alive.
    */
   let firstCompile = true;
-  const scheduleFirstCompile = () => {
+  const scheduleFirstCompile = (previousVerdict) => {
     if (!firstCompile) {
-      requestCompile();
+      requestCompile(previousVerdict);
       return;
     }
     firstCompile = false;
+    const token = ++compileToken;
     const started = performance.now();
     const tick = () => {
+      if (token !== compileToken || finishStoppedCompile(previousVerdict)) return;
       if (document.querySelectorAll("#pages canvas").length > 0) {
         step("engine alive");
-        requestCompile();
+        requestCompile(previousVerdict);
         return;
       }
       if (performance.now() - started > 15_000) {
         step("engine alive timeout");
-        requestCompile();
+        requestCompile(previousVerdict);
         return;
       }
       setTimeout(tick, 250);
@@ -596,6 +629,7 @@ import { createFiles, LIBRARY_INDEX, PROJECT_INDEX } from "./mdraft-files.js";
   };
   const applyProject = async (message) => {
     const t = api();
+    const previousVerdict = verdictStamp();
     if (message.replace) {
       projectPending = new Map();
       projectFetchedSincePaint = false;
@@ -623,7 +657,7 @@ import { createFiles, LIBRARY_INDEX, PROJECT_INDEX } from "./mdraft-files.js";
       step(`project files=${message.files.length} compile=${message.compile} replace=${message.replace}`);
       editSeq = message.seq;
       busy(true);
-      scheduleFirstCompile();
+      scheduleFirstCompile(previousVerdict);
     } else {
       note("project no compile");
       editSeq = message.seq;
@@ -640,22 +674,24 @@ import { createFiles, LIBRARY_INDEX, PROJECT_INDEX } from "./mdraft-files.js";
       if (from < 0 || to < from || to > length) return acknowledge(message.seq, message.file);
       changes.push({ from, to, insert });
     }
+    const previousVerdict = verdictStamp();
     quietly(() => view.dispatch({ changes }));
     positions.clear();
     editSeq = message.seq;
     busy(true);
     acknowledge(message.seq, message.file);
-    scheduleCompile();
+    requestCompile(previousVerdict);
   };
   const applyText = (message) => {
     const t = api();
+    const previousVerdict = verdictStamp();
     if (openName() === message.file) quietly(() => t.setText(message.text));
     else t.project.put(message.file, message.text);
     positions.clear();
     editSeq = message.seq;
     busy(true);
     acknowledge(message.seq, message.file);
-    scheduleCompile();
+    requestCompile(previousVerdict);
   };
 
   // ---------------------------------------------------------------------
@@ -732,7 +768,7 @@ import { createFiles, LIBRARY_INDEX, PROJECT_INDEX } from "./mdraft-files.js";
       if (flushProjectFiles() || projectFetchedSincePaint) {
         projectFetchedSincePaint = false;
         step("project files fetched; typesetting again");
-        scheduleCompile();
+        requestCompile();
       } else if (projectFonts.size) {
         forgetProjectFonts([...projectFonts]);
       }

@@ -26,7 +26,12 @@
 //      120 s; the real case is a long document set in nullfont) ends the
 //      export within about 30 s: the status names it, Logs says what to do,
 //      the frame is released, edits wait, and Compile exports in a new frame.
+//   6. a document that fails before its first page ends the wait and shows the
+//      source error in Logs.
 
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { openPage, sleep } from "./cdp-page.mjs";
 
 const port = process.argv[2] ?? "9222";
@@ -411,6 +416,27 @@ try {
     (await dataset("texpressoSession")) !== liveSession,
     "the build after the blocked frame ran in a new frame",
   );
+
+  console.log("=== a source error before the first page ===");
+  const invalid = join(mkdtempSync(join(tmpdir(), "mdraft-tex-error-")), "no-pages.tex");
+  writeFileSync(
+    invalid,
+    "\\documentclass{article}\n\\begin{document}\n\\mdraftUndefinedCommand\n\\endinput\n",
+  );
+  await invoke("plugin:event|emit", { event: "open-files", payload: [invalid] });
+  const failedWithoutPages = await waitFor(
+    "/Compilation failed/.test(document.querySelector('.compiled-toolbar')?.innerText ?? '')",
+    30_000,
+    "the compilation failure without a page",
+  );
+  check(failedWithoutPages, "a source error ends the wait without a page", await toolbar());
+  const sourceErrors = await logRows();
+  check(
+    sourceErrors.some((row) => /no-pages\.tex.*3\b.*Undefined control sequence/i.test(row)),
+    "Logs identifies the file, line and error",
+    JSON.stringify(sourceErrors.slice(0, 3)),
+  );
+  check(!(await saveEnabled()), "there is no PDF to save after the failed first page");
 } finally {
   if (edited) await undoEdit().catch(() => {});
   if (frame) frame.close?.();
