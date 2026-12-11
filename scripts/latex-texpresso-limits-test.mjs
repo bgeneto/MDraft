@@ -27,7 +27,8 @@
 //      export within about 30 s: the status names it, Logs says what to do,
 //      the frame is released, edits wait, and Compile exports in a new frame.
 //   6. a document that fails before its first page ends the wait and shows the
-//      source error in Logs.
+//      source error in Logs, whether XeLaTeX stops or LuaLaTeX finishes with
+//      errors and zero pages.
 
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -124,6 +125,13 @@ async function enableAndCompile() {
 }
 
 try {
+  // The hidden test window can be too narrow to show the toolbar's status text.
+  await page.send("Emulation.setDeviceMetricsOverride", {
+    width: 1600,
+    height: 1000,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
   await waitFor(`Boolean(document.querySelector(".cm-content"))`, 30_000, "the editor");
   if (!(await invoke("latex_engine_status")).previewInstalled) {
     console.log("installing the preview engine from the local origin…");
@@ -418,25 +426,40 @@ try {
   );
 
   console.log("=== a source error before the first page ===");
-  const invalid = join(mkdtempSync(join(tmpdir(), "mdraft-tex-error-")), "no-pages.tex");
-  writeFileSync(
-    invalid,
-    "\\documentclass{article}\n\\begin{document}\n\\mdraftUndefinedCommand\n\\endinput\n",
-  );
-  await invoke("plugin:event|emit", { event: "open-files", payload: [invalid] });
-  const failedWithoutPages = await waitFor(
-    "/Compilation failed/.test(document.querySelector('.compiled-toolbar')?.innerText ?? '')",
-    30_000,
-    "the compilation failure without a page",
-  );
-  check(failedWithoutPages, "a source error ends the wait without a page", await toolbar());
-  const sourceErrors = await logRows();
-  check(
-    sourceErrors.some((row) => /no-pages\.tex.*3\b.*Undefined control sequence/i.test(row)),
-    "Logs identifies the file, line and error",
-    JSON.stringify(sourceErrors.slice(0, 3)),
-  );
-  check(!(await saveEnabled()), "there is no PDF to save after the failed first page");
+  const errorDir = mkdtempSync(join(tmpdir(), "mdraft-tex-error-"));
+  for (const [engine, program, source, error] of [
+    ["XeLaTeX", "xelatex", "\\mdraftUndefinedCommand\n\\endinput\n", "Undefined control sequence"],
+    [
+      "LuaLaTeX",
+      "lualatex",
+      "\\errmessage{MDraft test error before the first page}\n\\end{document}\n",
+      "MDraft test error before the first page",
+    ],
+  ]) {
+    const name = "no-pages-" + program + ".tex";
+    const invalid = join(errorDir, name);
+    writeFileSync(
+      invalid,
+      "% !TeX program = " + program + "\n\\documentclass{article}\n\\begin{document}\n" + source,
+    );
+    await invoke("plugin:event|emit", { event: "open-files", payload: [invalid] });
+    const failedWithoutPages = await waitFor(
+      `document.getElementById("status-latex-engine")?.textContent === ${JSON.stringify(engine)}
+        && /Compilation failed/.test(document.querySelector(".compiled-toolbar")?.innerText ?? "")
+        && document.querySelector(".preview-pending")?.dataset.state === "idle"
+        && [...document.querySelectorAll(".latex-problem")].some(row =>
+          row.querySelector(".latex-problem-place")?.textContent === ${JSON.stringify(name + ":4")}
+          && row.querySelector(".latex-problem-message")?.textContent.includes(${JSON.stringify(error)}))`,
+      35_000,
+      engine + " reports its error without a page",
+    );
+    check(
+      failedWithoutPages,
+      engine + " ends the wait and Logs identifies file, line and error",
+      [await toolbar(), ...(await logRows()).slice(0, 2)].join(" · "),
+    );
+    check(!(await saveEnabled()), engine + " leaves Save PDF disabled without a page");
+  }
 } finally {
   if (edited) await undoEdit().catch(() => {});
   if (frame) frame.close?.();

@@ -452,20 +452,23 @@ import { createFiles, LIBRARY_INDEX, PROJECT_INDEX } from "./mdraft-files.js";
   if (engineStatus) verdictChanges.observe(engineStatus, { attributeFilter: ["title"] });
   const verdictStamp = () => (verdictRevision += verdictChanges.takeRecords().length);
 
-  // A stopped run can have nothing to paint. Wait for the engine's verdict of
-  // this revision so the last edit's errors don't finish the next build.
-  const finishStoppedCompile = (previousVerdict) => {
+  // TeXpresso can stop on an error or reach the end of the input with errors
+  // and zero pages. Wait for a fresh verdict so an earlier run cannot finish
+  // the current build.
+  const finishFailedCompile = (previousVerdict) => {
     if (
       verdictStamp() === previousVerdict ||
       !engineStatus?.classList.contains("error") ||
-      !engineStatus.title.startsWith("Stopped after ") ||
-      !engineStatus.title.endsWith("; waiting for an edit") ||
-      document.querySelector("#pages .page") ||
-      !problems().some((problem) => problem.severity === "error")
+      document.querySelector("#pages .page")
     ) {
       return false;
     }
-    step("compile stopped with errors before producing a page");
+    const title = engineStatus.title;
+    const stopped = title.startsWith("Stopped after ") && title.endsWith("; waiting for an edit");
+    const zeroPagesWithErrors = /^0 page\(s\) in \d+ ms, with errors: /.test(title);
+    if ((!stopped && !zeroPagesWithErrors) || !problems().some((p) => p.severity === "error"))
+      return false;
+    step("compile finished with errors and no pages");
     painted(true);
     return true;
   };
@@ -525,7 +528,7 @@ import { createFiles, LIBRARY_INDEX, PROJECT_INDEX } from "./mdraft-files.js";
           awaitStable(token, started);
           return;
         }
-        if (finishStoppedCompile(previousVerdict)) {
+        if (finishFailedCompile(previousVerdict)) {
           watching = false;
           return;
         }
@@ -574,7 +577,7 @@ import { createFiles, LIBRARY_INDEX, PROJECT_INDEX } from "./mdraft-files.js";
     const token = ++compileToken;
     const started = performance.now();
     const tick = () => {
-      if (token !== compileToken || finishStoppedCompile(previousVerdict)) return;
+      if (token !== compileToken || finishFailedCompile(previousVerdict)) return;
       if (document.querySelectorAll("#pages canvas").length > 0) {
         step("engine alive");
         requestCompile(previousVerdict);
