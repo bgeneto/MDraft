@@ -33,7 +33,7 @@
 //! would have to be renamed.
 
 import catalogue from "./assets/fonts/fonts.json";
-import type { EditorLineHeight, PreviewLineHeight, Settings } from "./api";
+import type { EditorLineHeight, Settings } from "./api";
 
 export interface BundledFace {
   file: string;
@@ -282,29 +282,19 @@ export const EDITOR_LINE_HEIGHTS: Record<EditorLineHeight, number> = {
 
 export const DEFAULT_EDITOR_LINE_HEIGHT: EditorLineHeight = "normal";
 
-/**
- * Leading of the flowing previews (Markdown, AsciiDoc, plain text, YAML/JSON)
- * and of their exports, keyed by the stored name.
- *
- * Wider than the editor's: prose is read in long lines, code is scanned. The
- * value belongs to the typography preset. Defaults were chosen from each
- * preset's measured faces: System and Serif have the largest x-height at their
- * body size and read loose above Compact; Jost's own content box is 1.45 em, so
- * Bauhaus cannot go tighter than Normal; Garamond, Playfair and Alegreya have
- * small x-heights and keep Normal. Presets without a value use Normal.
- */
-export const PREVIEW_LINE_HEIGHTS: Record<PreviewLineHeight, number> = {
-  compact: 1.45,
-  normal: 1.6,
-  wide: 1.8,
-};
+export const MIN_PREVIEW_LINE_HEIGHT = 1;
+export const MAX_PREVIEW_LINE_HEIGHT = 2;
 
-export const DEFAULT_PREVIEW_LINE_HEIGHT: PreviewLineHeight = "normal";
-
-export function isPreviewLineHeight(value: unknown): value is PreviewLineHeight {
-  return (
-    typeof value === "string" && Object.prototype.hasOwnProperty.call(PREVIEW_LINE_HEIGHTS, value)
-  );
+/** Preserve the exact leading saved by versions with named choices. */
+export function parsePreviewLineHeight(value: string | undefined): number | undefined {
+  if (value === "compact") return 1.45;
+  if (value === "normal") return 1.6;
+  if (value === "wide") return 1.8;
+  if (!value || !/^\d(?:\.\d)?$/.test(value)) return undefined;
+  const height = Number(value);
+  return height >= MIN_PREVIEW_LINE_HEIGHT && height <= MAX_PREVIEW_LINE_HEIGHT
+    ? height
+    : undefined;
 }
 
 export interface TypographyPreset {
@@ -324,7 +314,7 @@ export interface TypographyPreset {
     bodyFontSize?: number;
     mathFontScale?: number;
     codeFontScale?: number;
-    previewLineHeight?: PreviewLineHeight;
+    previewLineHeight?: number;
   };
   /**
    * The preset's built-in faces and OpenType switches.
@@ -368,7 +358,7 @@ export const TYPOGRAPHY_PRESETS: TypographyPreset[] = [
     defaults: {
       mathFontScale: 95,
       // Segoe UI / SF have a 0.50 em x-height: the largest of the presets.
-      previewLineHeight: "compact",
+      previewLineHeight: 1.45,
     },
     values: {
       ...ROLE_DEFAULTS,
@@ -387,7 +377,7 @@ export const TYPOGRAPHY_PRESETS: TypographyPreset[] = [
       mathFontScale: 88,
       codeFontScale: 98,
       // Source Serif 4 at 17 px has the largest x-height in pixels (8.1).
-      previewLineHeight: "compact",
+      previewLineHeight: 1.45,
     },
     values: {
       ...ROLE_DEFAULTS,
@@ -554,19 +544,14 @@ export function activePresetFor(settings: Settings): TypographyPreset {
 }
 
 /** A preset's built-in preview line height. */
-export function presetPreviewLineHeight(preset: TypographyPreset): PreviewLineHeight {
-  return preset.defaults?.previewLineHeight ?? DEFAULT_PREVIEW_LINE_HEIGHT;
+export function presetPreviewLineHeight(preset: TypographyPreset): number {
+  return preset.defaults?.previewLineHeight ?? 1.6;
 }
 
-/**
- * The active preview line height name. There is no top-level setting: the
- * value lives only in the active preset's override, and an absent or unknown
- * (hand-edited) name resolves to the preset's own default.
- */
-export function previewLineHeightFor(settings: Settings): PreviewLineHeight {
+export function previewLineHeightFor(settings: Settings): number {
   const preset = activePresetFor(settings);
   const stored = settings.presetOverrides?.[preset.id]?.previewLineHeight;
-  return isPreviewLineHeight(stored) ? stored : presetPreviewLineHeight(preset);
+  return parsePreviewLineHeight(stored) ?? presetPreviewLineHeight(preset);
 }
 
 // ---------------------------------------------------------------------------

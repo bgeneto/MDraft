@@ -1417,7 +1417,7 @@ export function wrapPrintHtml(
     // default monospace at full prose size. `--code-scale` is the reader's
     // Code scale; the ratios are the preview's, so one percentage means the
     // same size in the pane and on paper.
-    "font-family:var(--font-code,monospace);font-size:calc(.86em * var(--code-scale,1));line-height:1.6;",
+    "font-family:var(--font-code,monospace);font-size:calc(.86em * var(--code-scale,1));line-height:var(--preview-line-height,1.6);",
     "font-variant-ligatures:var(--code-ligatures,normal);",
     "font-variant-numeric:var(--code-figures,normal)}",
     "code{font-family:var(--font-code,monospace);font-size:calc(.88em * var(--code-scale,1));",
