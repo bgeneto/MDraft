@@ -110,6 +110,7 @@ export class CompiledPreviewUi {
   private log = "";
   private problemTab = this.button("Problems", "compiler-tab");
   private outputTab = this.button("Compiler output", "compiler-tab");
+  private copyLog = this.button("Copy problems", "compiled-copy-log", "copy");
 
   constructor(
     private shell: HTMLElement,
@@ -245,8 +246,9 @@ export class CompiledPreviewUi {
     const choices = document.createElement("div");
     choices.setAttribute("role", "tablist");
     choices.setAttribute("aria-label", "Compiler logs");
-    const copy = this.button("Copy log", "compiled-copy-log", "copy");
-    copy.addEventListener("click", () => actions.copy(this.log));
+    this.copyLog.addEventListener("click", () =>
+      actions.copy(this.problems.hidden ? this.log : this.problemText()),
+    );
     this.raw.className = "compiler-output";
     this.problems.id = "compiler-problems";
     this.raw.id = "compiler-output";
@@ -280,7 +282,7 @@ export class CompiledPreviewUi {
       });
     }
     choices.append(this.problemTab, this.outputTab);
-    tabs.append(choices, copy);
+    tabs.append(choices, this.copyLog);
     // Logs is a toggle, which is easy to miss: the panel also offers its own
     // way back to the preview, returning focus to the toggle it came from.
     const close = this.button("", "compiler-logs-close", "close");
@@ -743,6 +745,29 @@ export class CompiledPreviewUi {
     this.outputTab.setAttribute("aria-selected", String(output));
     this.problems.hidden = output;
     this.raw.hidden = !output;
+    this.copyLog.querySelector(".compiled-button-label")!.textContent = output
+      ? "Copy output"
+      : "Copy problems";
+  }
+
+  private problemText(): string {
+    const rows = this.problems.querySelectorAll(".latex-problem,.compiled-issue");
+    if (!rows.length) return this.problems.innerText.trim();
+
+    const problems = Array.from(rows, (row) => {
+      if (row.classList.contains("compiled-issue")) return row.textContent;
+
+      const place = row.querySelector(".latex-problem-place")?.textContent;
+      const severity = row.querySelector(".latex-problem-severity")?.textContent;
+      const message = row.querySelector(".latex-problem-message")?.textContent;
+      const source = row.querySelector(".latex-problem-source")?.textContent;
+      return [[place, severity].filter(Boolean).join(" "), message, source]
+        .filter(Boolean)
+        .join("\n");
+    });
+    const omitted = this.problems.querySelector(".latex-problems-more")?.textContent;
+    if (omitted) problems.push(omitted);
+    return problems.join("\n\n");
   }
 
   reset(): void {

@@ -363,7 +363,7 @@ const compiledUi = new CompiledPreviewUi(previewShell, previewPane, el("compiler
   goToPage: goToPreviewPage,
   copy: (text) => {
     void api.clipboardWriteText(text).then(
-      () => toast("Copied compiler output"),
+      () => toast("Copied to clipboard"),
       (error) => toast(String(error)),
     );
   },
