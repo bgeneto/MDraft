@@ -179,7 +179,6 @@
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@tauri-apps/cli": "2.12.4",
-    "@typescript/native": "npm:typescript@7.0.2",
     "eslint": "10.17.0",
     "globals": "17.14.0",
     "knip": "6.45.1",
