@@ -40,7 +40,7 @@
   /* The source pane's Normal multiplier before settings load. Runtime writes
      the reader's choice from src/fonts.ts; see baseTheme in editor.ts. */
   --editor-line-height: 1.5;
-  /* Set from the typography preset (PREVIEW_LINE_HEIGHTS in fonts.ts). */
+  /* Set from the typography preset (previewLineHeightFor in fonts.ts). */
   --preview-line-height: 1.6;
   --font-ui:
     -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -1726,7 +1726,7 @@ summary.tree-row {
   overflow: auto;
   font-family: var(--font-code);
   font-size: calc(0.86em * var(--code-scale, 1));
-  line-height: 1.6;
+  line-height: var(--preview-line-height);
   font-variant-ligatures: var(--code-ligatures);
   font-variant-numeric: var(--code-figures);
 }

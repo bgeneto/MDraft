@@ -778,7 +778,7 @@ async function setPreviewLeading(name) {
     const row = [...document.querySelectorAll('.prefs-row')].find(
       (r) => (r.querySelector('.prefs-label')?.textContent ?? '').replace('?', '').trim() === 'Preview line height',
     );
-    const field = row?.querySelector('select');
+    const field = row?.querySelector('input[type=number]');
     if (!field) return null;
     const previous = field.value;
     field.value = ${JSON.stringify(name)};
@@ -1149,12 +1149,12 @@ try {
   }
 
   // Preview line height belongs to the typography preset. Sync measures the
-  // live DOM, so Compact and Wide must pair as tightly as the default.
+  // live DOM, so both limits must pair as tightly as the default.
   if (!baseline && !onlyModes.length) {
     let original = null;
     for (const [name, expected] of [
-      ["compact", 1.45],
-      ["wide", 1.8],
+      ["1.0", 1],
+      ["2.0", 2],
     ]) {
       const result = await setPreviewLeading(name);
       original ??= result?.previous ?? null;

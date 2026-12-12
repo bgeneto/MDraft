@@ -106,8 +106,8 @@ Choose a light or dark theme, then shape the document with six typography
 presets or your own combination of fonts. MDraft includes 13 typefaces and lets
 you choose installed fonts for the editor, body, headings and code. Math and
 code can be scaled independently of the surrounding text. Each preset also
-sets the preview's line height (Compact, Normal or Wide), which exports and
-prints follow; a change is remembered with that preset.
+remembers a preview line height from 1.0 to 2.0 in steps of 0.1. Text and code
+use the same multiplier in the preview, exports and printouts.
 
 ![MDraft in dark mode, with the source and rendered equations of a physics paper shown side by side.](site/assets/img/math-dark.webp)
 

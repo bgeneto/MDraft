@@ -27,7 +27,9 @@ import {
   DEFAULT_MATH_SCALE,
   EDITOR_LINE_HEIGHTS,
   FONT_SUGGESTIONS,
-  isPreviewLineHeight,
+  MAX_PREVIEW_LINE_HEIGHT,
+  MIN_PREVIEW_LINE_HEIGHT,
+  parsePreviewLineHeight,
   PRESET_CHOICES,
   presetPreviewLineHeight,
   previewLineHeightFor,
@@ -610,7 +612,8 @@ function captureOverride(settings: api.Settings, preset: TypographyPreset): api.
   // Preview leading has no top-level setting; it lives only in the preset's
   // entry, so it is carried over rather than compared with a live value.
   const leading = settings.presetOverrides?.[preset.id]?.previewLineHeight;
-  if (isPreviewLineHeight(leading) && leading !== presetPreviewLineHeight(preset)) {
+  const height = parsePreviewLineHeight(leading);
+  if (height !== undefined && height !== presetPreviewLineHeight(preset)) {
     entry.previewLineHeight = leading;
   }
 
@@ -709,12 +712,18 @@ function updateTypographyField<K extends keyof api.Settings>(
 }
 
 /** Remember a preview line height for the active preset. */
-function updatePreviewLineHeight(host: PreferencesHost, value: api.PreviewLineHeight): void {
+function updatePreviewLineHeight(host: PreferencesHost, value: number): void {
   const preset = activePreset(host);
   const next = overridesFor(host);
   const settings = {
     ...host.settings(),
-    presetOverrides: { ...next, [preset.id]: { ...next[preset.id], previewLineHeight: value } },
+    presetOverrides: {
+      ...next,
+      [preset.id]: {
+        ...next[preset.id],
+        previewLineHeight: value === 1.45 ? "compact" : (Math.round(value * 10) / 10).toFixed(1),
+      },
+    },
   } as api.Settings;
   const entry = captureOverride(settings, preset);
   if (Object.keys(entry).length === 0) delete next[preset.id];
@@ -793,18 +802,15 @@ function typographyRows(host: PreferencesHost, refresh: () => void): Row[] {
     },
     { kind: "heading", label: "Spacing" },
     {
-      kind: "select",
+      kind: "number",
       label: "Preview line height",
-      help: "Space between lines in the preview and exports. Remembered with this preset.",
-      options: [
-        ["compact", "Compact"],
-        ["normal", "Normal"],
-        ["wide", "Wide"],
-      ],
+      help: "Line height as a multiple of the text or code size in previews and exports. Tall formulas may need extra space. Remembered with this preset.",
+      min: MIN_PREVIEW_LINE_HEIGHT,
+      max: MAX_PREVIEW_LINE_HEIGHT,
+      step: 0.1,
+      suffix: "×",
       get: () => previewLineHeightFor(s()),
-      set: (value) => {
-        if (isPreviewLineHeight(value)) updatePreviewLineHeight(host, value);
-      },
+      set: (value) => updatePreviewLineHeight(host, value),
     },
     { kind: "heading", label: "Typefaces" },
     {
@@ -2837,10 +2843,16 @@ export function createPreferences(host: PreferencesHost): PreferencesHandle {
       input.type = "number";
       input.min = String(row.min);
       input.max = String(row.max);
+      input.dataset.prefsFocus = row.label;
       input.step = String(row.step ?? 1);
-      input.value = String(row.get());
+      const current = row.get();
+      input.value =
+        row.step === 0.1 && Number.isInteger(current) ? current.toFixed(1) : String(current);
       input.addEventListener("change", () => {
-        const value = Math.min(row.max, Math.max(row.min, Number(input.value) || row.min));
+        const value = Math.min(
+          row.max,
+          Math.max(row.min, input.value === "" ? current : input.valueAsNumber),
+        );
         row.set(value);
         render();
       });

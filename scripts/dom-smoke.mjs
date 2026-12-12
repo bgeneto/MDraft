@@ -1179,8 +1179,8 @@ const previewLeading = await evaluate(`(async () => {
   await sleep(250);
   const groups = [...document.querySelectorAll('.prefs-group')].map((g) => g.textContent);
   const labelOf = (row) => (row.querySelector('.prefs-label')?.textContent ?? '').replace('?', '').trim();
-  const select = () =>
-    [...document.querySelectorAll('.prefs-row')].find((r) => labelOf(r) === 'Preview line height')?.querySelector('select') ?? null;
+  const field = () =>
+    [...document.querySelectorAll('.prefs-row')].find((r) => labelOf(r) === 'Preview line height')?.querySelector('input[type=number]') ?? null;
   const ratio = () => {
     const style = getComputedStyle(document.getElementById('preview'));
     return Math.round((parseFloat(style.lineHeight) / parseFloat(style.fontSize)) * 100) / 100;
@@ -1189,29 +1189,33 @@ const previewLeading = await evaluate(`(async () => {
     [...document.querySelectorAll('.prefs-choice')].find((b) => b.textContent === text)?.click();
   const note = () => [...document.querySelectorAll('.prefs-note')].map((n) => n.textContent).join(' ');
   const stored = async () => (await window.__TAURI_INTERNALS__.invoke('get_settings')).presetOverrides?.system?.previewLineHeight ?? null;
-  if (!select()) return JSON.stringify({ found: false, groups });
-  const options = [...select().options].map((o) => o.value + '=' + o.textContent).join(',');
-  const initial = select().value;
+  if (!field()) return JSON.stringify({ found: false, groups });
+  const limits = [field().min, field().max, field().step].map(Number);
+  const initial = field().value;
   const initialRatio = ratio();
   const set = (value) => {
-    select().value = value;
-    select().dispatchEvent(new Event('change', { bubbles: true }));
+    field().value = value;
+    field().dispatchEvent(new Event('change', { bubbles: true }));
   };
-  set('wide');
+  field().stepUp();
+  const up = field().valueAsNumber;
+  field().stepDown();
+  const down = field().valueAsNumber;
+  set('1.7');
   await sleep(350);
-  const wideRatio = ratio();
-  let wideStored = null;
-  for (let i = 0; i < 30 && wideStored !== 'wide'; i += 1) {
+  const customRatio = ratio();
+  let customStored = null;
+  for (let i = 0; i < 30 && customStored !== '1.7'; i += 1) {
     await sleep(100);
-    wideStored = await stored();
+    customStored = await stored();
   }
   const adjusted = note().includes('Adjusted');
   choose('Serif');
   await sleep(350);
-  const serifValue = select()?.value ?? '';
+  const serifValue = field()?.value ?? '';
   choose('System');
   await sleep(350);
-  const remembered = select()?.value ?? '';
+  const remembered = field()?.value ?? '';
   // The first click arms the reset and the panel redraws, so find the button again.
   const defaults = () => [...document.querySelectorAll('.prefs-row button')].find((b) => /reset/i.test(b.textContent));
   defaults()?.click();
@@ -1219,8 +1223,8 @@ const previewLeading = await evaluate(`(async () => {
   defaults()?.click();
   await sleep(350);
   return JSON.stringify({
-    found: true, groups, options, initial, initialRatio, wideRatio, wideStored, adjusted,
-    serifValue, remembered, reset: select()?.value ?? '', resetRatio: ratio(),
+    found: true, groups, limits, up, down, initial, initialRatio, customRatio, customStored, adjusted,
+    serifValue, remembered, reset: field()?.value ?? '', resetRatio: ratio(),
   });
 })()`);
 console.log("\n=== Preview line height preference ===");
@@ -1233,26 +1237,28 @@ check(
     !previewLeading.groups.includes("Faces"),
 );
 check(
-  "Preview line height offers Compact, Normal and Wide",
-  previewLeading.options === "compact=Compact,normal=Normal,wide=Wide",
+  "Preview line height steps in tenths between 1 and 2",
+  previewLeading.limits?.join(",") === "1,2,0.1" &&
+    previewLeading.up === 1.5 &&
+    previewLeading.down === 1.4,
 );
 check(
-  "System starts at Compact (1.45) and Wide sets 1.8 in the preview",
-  previewLeading.initial === "compact" &&
+  "System preserves 1.45 and accepts 1.7 in the preview",
+  previewLeading.initial === "1.45" &&
     previewLeading.initialRatio === 1.45 &&
-    previewLeading.wideRatio === 1.8,
+    previewLeading.customRatio === 1.7,
 );
 check(
   "the choice is stored with the preset and marks it Adjusted",
-  previewLeading.wideStored === "wide" && previewLeading.adjusted === true,
+  previewLeading.customStored === "1.7" && previewLeading.adjusted === true,
 );
 check(
   "another preset keeps its own value, and switching back restores it",
-  previewLeading.serifValue === "compact" && previewLeading.remembered === "wide",
+  previewLeading.serifValue === "1.45" && previewLeading.remembered === "1.7",
 );
 check(
   "Defaults restores the preset's own line height",
-  previewLeading.reset === "compact" && previewLeading.resetRatio === 1.45,
+  previewLeading.reset === "1.45" && previewLeading.resetRatio === 1.45,
 );
 
 // Close with Escape.

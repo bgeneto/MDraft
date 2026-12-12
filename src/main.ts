@@ -75,7 +75,6 @@ import { canReflow, reflowView } from "./format/reflow-command";
 import {
   DEFAULT_EDITOR_LINE_HEIGHT,
   EDITOR_LINE_HEIGHTS,
-  PREVIEW_LINE_HEIGHTS,
   previewLineHeightFor,
   embeddedFontCss,
   installBundledFonts,
@@ -1504,10 +1503,7 @@ function applyTypography(): void {
   // monospaced face reads larger at the same nominal size. This multiplies that
   // ratio; 100 leaves it alone and about 116 makes a block match the prose.
   root.setProperty("--code-scale", String(settings.codeFontScale / 100));
-  root.setProperty(
-    "--preview-line-height",
-    String(PREVIEW_LINE_HEIGHTS[previewLineHeightFor(settings)]),
-  );
+  root.setProperty("--preview-line-height", String(previewLineHeightFor(settings)));
 
   // Whole property values rather than composed keywords: `font-variant-numeric`
   // takes a list, and building one from separate booleans is where a stray space
@@ -9108,9 +9104,7 @@ function exportTypographyCss(): string {
   // variable in an older export falls back to 1, its size before the setting.
   declarations.push(`--code-scale:${settings.codeFontScale / 100}`);
   // The exports read the preview's leading, so a PDF reads like the preview.
-  declarations.push(
-    `--preview-line-height:${PREVIEW_LINE_HEIGHTS[previewLineHeightFor(settings)]}`,
-  );
+  declarations.push(`--preview-line-height:${previewLineHeightFor(settings)}`);
   declarations.push(
     `--prose-figures:${settings.oldstyleFigures ? "oldstyle-nums" : "normal"}`,
     `--table-figures:${settings.tabularFigures ? "tabular-nums" : "normal"}`,

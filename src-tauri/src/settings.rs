@@ -388,9 +388,8 @@ pub struct PresetOverride {
     pub oldstyle_figures: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slashed_zero: Option<bool>,
-    /// Preview leading by name (`compact`, `normal`, `wide`). Stored as a
-    /// string, not validated here: the frontend resolves an unknown name to
-    /// the preset's own default, so a hand-edited file still loads.
+    /// Decimal multiplier or legacy name. The frontend validates the range
+    /// and falls back to the preset default for unknown strings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_line_height: Option<String>,
 }
@@ -2041,23 +2040,28 @@ mod tests {
 
     #[test]
     fn preview_line_height_round_trips_per_preset() {
-        let mut settings = Settings::default();
-        settings.preset_overrides.insert(
-            "renaissance".into(),
-            PresetOverride {
-                preview_line_height: Some("compact".into()),
-                ..PresetOverride::default()
-            },
-        );
-        let json = serde_json::to_string(&settings).unwrap();
-        assert!(json.contains("\"previewLineHeight\":\"compact\""));
-        let back: Settings = serde_json::from_str(&json).unwrap();
-        assert_eq!(
-            back.preset_overrides["renaissance"]
-                .preview_line_height
-                .as_deref(),
-            Some("compact")
-        );
+        for value in ["compact", "1.7", "2.0"] {
+            let mut settings = Settings::default();
+            settings.preset_overrides.insert(
+                "renaissance".into(),
+                PresetOverride {
+                    preview_line_height: Some(value.into()),
+                    ..PresetOverride::default()
+                },
+            );
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(
+                json["presetOverrides"]["renaissance"]["previewLineHeight"],
+                value
+            );
+            let back: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(
+                back.preset_overrides["renaissance"]
+                    .preview_line_height
+                    .as_deref(),
+                Some(value)
+            );
+        }
     }
 
     #[test]
